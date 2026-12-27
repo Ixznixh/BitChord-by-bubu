@@ -157,6 +157,7 @@ public actor StreamResolver {
         let route = configuration.networkKey()
         if route != lastNetworkKey {
             lastNetworkKey = route
+            inFlight.removeAll()
             if let route, route != "offline" {
                 routeGeneration += 1
                 offlineUntil = nil
@@ -166,7 +167,6 @@ public actor StreamResolver {
                     sessionGeneration += 1
                     recent.removeAll()
                     unplayable.removeAll()
-                    inFlight.removeAll()
                     await extractor.onNetworkChanged()
                 }
             }
@@ -351,6 +351,9 @@ public actor StreamResolver {
                 // them with CancellationError.
                 if generation == self.sessionGeneration {
                     self.remember(stream, for: key)
+                    if routeGen == self.routeGeneration {
+                        self.offlineUntil = nil
+                    }
                     await self.networkBlock.recordServed()
                 }
                 result = .success(stream)
@@ -441,7 +444,6 @@ public actor StreamResolver {
                     offlineUntil = now().addingTimeInterval(Self.offlineCooldown)
                 }
                 if let warmingUp, let stream = await waitOut(warmingUp, videoId: videoId, started: started) {
-                    offlineUntil = nil
                     return stream
                 }
                 // A track's own reason (an age gate, a private video) says nothing about the network.

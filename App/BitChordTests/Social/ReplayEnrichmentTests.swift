@@ -248,15 +248,18 @@ final class ReplayEnrichmentTests: XCTestCase {
     func testShouldDrainFalseDefersBackgroundLookupsUntilAllowed() async {
         var allowed = false
         let calls = Calls()
-        var found = bareSong()
-        found.albumName = "Deferred Album"
+        let found: Song = {
+            var song = bareSong()
+            song.albumName = "Deferred Album"
+            return song
+        }()
         let facts = ReplayArtistFacts(store: JSONFileStore(directory: makeTemporaryDirectory(self)), genresEnabled: false)
         let stats = ReplayListeningStats(store: JSONFileStore(directory: makeTemporaryDirectory(self)), facts: facts)
         let enrichment = ReplayEnrichment(
             stats: stats,
             facts: facts,
             spacing: .zero,
-            trackLinks: { videoId in
+            trackLinks: { [found] videoId in
                 calls.add(videoId)
                 return found
             },

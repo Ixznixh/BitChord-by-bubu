@@ -27,9 +27,11 @@ final class ReplayEnrichment {
     /// gap an offline device would make a request per tick.
     private var retryAt: [String: ContinuousClock.Instant] = [:]
     private let retryGap: Duration
+    private let spacing: Duration
     private let shouldDrain: @MainActor () -> Bool
     private var deferredTracks: [String] = []
     private var deferredTrackSet: Set<String> = []
+    private var drainingDeferred = false
     private var draining = false
 
     /// - `searchArtist`: the top hit of a YouTube Music artist search for the name.
@@ -48,6 +50,7 @@ final class ReplayEnrichment {
         self.stats = stats
         self.facts = facts
         self.trackLinks = trackLinks
+        self.spacing = spacing
         self.retryGap = retryGap
         self.shouldDrain = shouldDrain
         facts.cardProvider = { name in
@@ -86,33 +89,50 @@ final class ReplayEnrichment {
             return song
         }
         drainDeferredTracksIfNeeded()
-        lookupTrack(song.videoId)
+        if !deferredTrackSet.contains(song.videoId) {
+            let videoId = song.videoId
+            Task { [weak self] in
+                await self?.performTrackLookup(videoId)
+            }
+        }
         return song
     }
 
-    private func lookupTrack(_ videoId: String) {
+    private func performTrackLookup(_ videoId: String) async {
         if let at = retryAt[videoId], ContinuousClock.now < at { return }
         guard asked.insert(videoId).inserted else { return }
-        Task {
-            guard let found = try? await self.trackLinks(videoId) else {
-                // A failure is not an answer: forgotten, so a later sample asks again.
-                self.asked.remove(videoId)
-                self.retryAt[videoId] = .now + self.retryGap
-                return
-            }
-            self.extras[videoId] = found
-            // Credits what was already banked for the track before the answer landed.
-            self.stats.noteMetadata(found)
+        guard let found = try? await self.trackLinks(videoId) else {
+            // A failure is not an answer: forgotten, so a later sample asks again.
+            self.asked.remove(videoId)
+            self.retryAt[videoId] = .now + self.retryGap
+            return
         }
+        self.extras[videoId] = found
+        // Credits what was already banked for the track before the answer landed.
+        self.stats.noteMetadata(found)
     }
 
     private func drainDeferredTracksIfNeeded() {
-        guard shouldDrain(), !deferredTracks.isEmpty else { return }
-        while !deferredTracks.isEmpty {
-            guard shouldDrain() else { break }
-            let videoId = deferredTracks.removeFirst()
-            deferredTrackSet.remove(videoId)
-            lookupTrack(videoId)
+        guard !drainingDeferred, shouldDrain(), !deferredTracks.isEmpty else { return }
+        drainingDeferred = true
+        Task { [weak self] in
+            guard let self else { return }
+            var ranOne = false
+            while !self.deferredTracks.isEmpty {
+                guard self.shouldDrain() else { break }
+                if ranOne && self.spacing > .zero {
+                    try? await Task.sleep(for: self.spacing)
+                    guard self.shouldDrain() else { break }
+                }
+                let videoId = self.deferredTracks.removeFirst()
+                self.deferredTrackSet.remove(videoId)
+                await self.performTrackLookup(videoId)
+                ranOne = true
+            }
+            self.drainingDeferred = false
+            if self.shouldDrain() && !self.deferredTracks.isEmpty {
+                self.drainDeferredTracksIfNeeded()
+            }
         }
     }
 
@@ -128,6 +148,9 @@ final class ReplayEnrichment {
                 await MainActor.run { check() }
             })
             self.draining = false
+            if self.shouldDrain() && (!self.deferredTracks.isEmpty || !self.facts.pendingArtists.isEmpty) {
+                self.drainArtistsIfNeeded()
+            }
         }
     }
 }

@@ -268,24 +268,66 @@ final class StreamResolverTests: XCTestCase {
             func get() -> String? { lock.withLock { value } }
             func set(_ next: String?) { lock.withLock { value = next } }
         }
-        let youtube = FakeYouTube()
-        youtube.delayPlayerAnswers(0.25)
-        youtube.answer("VISIONOS", StreamStubResponse(error: URLError(.notConnectedToInternet)))
-        youtube.answer("ANDROID_VR", StreamStubResponse(error: URLError(.notConnectedToInternet)))
+        let startedStale = DispatchSemaphore(value: 0)
+        let releaseStale = DispatchSemaphore(value: 0)
+        let staleVideo = video
+        let server = StreamStubServer { request in
+            let url = request.url
+            if url.isGoogleVideo {
+                return .audio(bytes: 64 * 1024)
+            }
+            if url.path == "/youtubei/v1/player" {
+                let videoId = request.jsonBody?["videoId"] as? String
+                if videoId == staleVideo {
+                    // Capture the offline answer before waiting so reconnect cannot change it.
+                    let offline = StreamStubResponse(error: URLError(.notConnectedToInternet))
+                    startedStale.signal()
+                    _ = releaseStale.wait(timeout: .now() + 5)
+                    return offline
+                }
+                return .json(StreamFixture.data("player_visionos_ok.json"))
+            }
+            switch (url.host, url.path) {
+            case ("music.youtube.com", "/"): return .text(StreamFixture.string("music_shell_signed_out.html"))
+            case ("www.youtube.com", "/sw.js_data"): return .text(StreamFixture.string("sw_js_data.txt"))
+            default: return StreamStubResponse(status: 404)
+            }
+        }
         let route = RouteBox("offline")
-        let resolver = youtube.resolver(catalog: [.visionOS, .androidVR], networkKey: { route.get() })
+        var configuration = StreamResolver.Configuration()
+        configuration.catalog = [.visionOS, .androidVR]
+        configuration.probeTimeout = 2
+        configuration.networkKey = { route.get() }
+        let clock = StreamTestClock()
+        let resolver = StreamResolver(
+            session: server.session,
+            configuration: configuration,
+            visitorData: StreamVisitorDataStore(session: server.session, now: clock.function),
+            now: clock.function,
+            networkBlock: YouTubeNetworkBlock(now: clock.function)
+        )
 
-        let staleWalk = Task { try? await resolver.resolve(video) }
-        try await Task.sleep(nanoseconds: 50_000_000)
+        let staleWalk = Task { () -> Error? in
+            do {
+                _ = try await resolver.resolve(staleVideo)
+                return nil
+            } catch {
+                return error
+            }
+        }
+        XCTAssertEqual(startedStale.wait(timeout: .now() + 5), .success, "stale offline walk should start")
 
         // Reconnect before the in-flight offline walk finishes.
-        youtube.delayPlayerAnswers(0)
-        youtube.answer("VISIONOS", fixture: "player_visionos_ok.json")
         route.set("cellular")
         let reconnected = try await resolver.resolve("kJQP7kiw5Fk")
         XCTAssertEqual(reconnected.profileId, "visionos")
 
-        _ = await staleWalk.value
+        releaseStale.signal()
+        let staleError = await staleWalk.value
+        guard case .noPlayableStream? = staleError as? StreamResolutionError else {
+            return XCTFail("expected stale walk to return offline failure, got \(String(describing: staleError))")
+        }
+
         let next = try await resolver.resolve("aaaaaaaaaa5")
         XCTAssertEqual(next.profileId, "visionos", "stale pre-reconnect offline walk must not re-arm cooldown")
     }
