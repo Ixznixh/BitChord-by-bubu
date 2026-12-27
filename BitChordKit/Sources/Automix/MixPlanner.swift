@@ -352,10 +352,14 @@ public enum MixPlanner {
 
             let anchor = naturalExit(out, outGrid, audibleEnd: audibleEnd, blendIn: blendIn, lastPart: lastPart)
             let latest = audibleEnd - endGuardSec - blendIn
-            var exits = [0, -1, 1, -2, 2]
-                .filter { abs($0) <= searchPhrases }
-                .map { anchor + Double($0) * outGrid.phraseSec }
-                .filter { $0 >= 0 && $0 >= earliest - 1e-6 && $0 <= latest + 1e-6 }
+            let exitOffsets: [Int] = [0, -1, 1, -2, 2]
+            var exits: [Double] = []
+            for offset in exitOffsets where abs(offset) <= searchPhrases {
+                let candidate: Double = anchor + Double(offset) * outGrid.phraseSec
+                if candidate >= 0.0 && candidate >= earliest - 1e-6 && candidate <= latest + 1e-6 {
+                    exits.append(candidate)
+                }
+            }
             if exits.isEmpty {
                 let x = outGrid.downbeatAtOrAfter(earliest)
                 let room = audibleEnd - endGuardSec - x
@@ -370,11 +374,17 @@ public enum MixPlanner {
                 let entries: [Double]
                 if style.beatMatched, let inGrid {
                     inAnchor = naturalEntry(into, inGrid, inSpan: inSpan)
+                    let entryOffsets: [Int] = [0, -1, 1]
                     var unique: [Double] = []
-                    for candidate in ([0, -1, 1].map { inAnchor + Double($0) * inGrid.phraseSec } + [inGrid.downbeatSec]) {
+                    for offset in entryOffsets {
+                        let candidate: Double = inAnchor + Double(offset) * inGrid.phraseSec
                         if candidate >= inGrid.downbeatSec - 1e-6 && !unique.contains(candidate) {
                             unique.append(candidate)
                         }
+                    }
+                    let downbeat = inGrid.downbeatSec
+                    if !unique.contains(downbeat) {
+                        unique.append(downbeat)
                     }
                     entries = unique
                 } else {
@@ -386,13 +396,15 @@ public enum MixPlanner {
                 var bestY = entries[0]
                 var bestScore = -Double.infinity
                 for x in exits {
-                    let vOut = sungShare(out.vocalWindows, from: x, to: x + blendIn) ?? 0
+                    let vOut = sungShare(out.vocalWindows, from: x, to: x + blendIn) ?? 0.0
+                    let outEnergy = energyAt(out, grid: outGrid, at: x)
+                    let outDrift = min(1.0, abs(x - anchor) / scoreSpanSec)
                     for y in entries {
-                        let vIn = haveAnalysis ? (sungShare(into.vocalWindows, from: y, to: y + inSpan) ?? 0) : 0
-                        let score = 0.6 * (1 - abs(energyAt(out, grid: outGrid, at: x) - energyAt(into, grid: inGrid, at: y)))
-                            - 0.25 * min(1, abs(x - anchor) / scoreSpanSec)
-                            - 0.15 * min(1, abs(y - inAnchor) / scoreSpanSec)
-                            - 0.4 * vOut * vIn
+                        let vIn = haveAnalysis ? (sungShare(into.vocalWindows, from: y, to: y + inSpan) ?? 0.0) : 0.0
+                        let inEnergy = energyAt(into, grid: inGrid, at: y)
+                        let inDrift = min(1.0, abs(y - inAnchor) / scoreSpanSec)
+                        let energyMatch: Double = 0.6 * (1.0 - abs(outEnergy - inEnergy))
+                        let score: Double = energyMatch - 0.25 * outDrift - 0.15 * inDrift - 0.4 * vOut * vIn
                         if score > bestScore + 1e-9 {
                             bestX = x
                             bestY = y
