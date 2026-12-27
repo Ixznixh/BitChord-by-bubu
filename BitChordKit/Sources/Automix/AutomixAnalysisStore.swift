@@ -242,7 +242,8 @@ public final class AutomixAnalysisStore: @unchecked Sendable {
         }
 
         func toAnalysis(trackId: String) -> TrackAnalysis {
-            TrackAnalysis(
+            let curve = energyCurve.map(\.sample)
+            return TrackAnalysis(
                 status: TrackAnalysis.statusReady,
                 trackId: trackId,
                 duration: duration,
@@ -263,10 +264,11 @@ public final class AutomixAnalysisStore: @unchecked Sendable {
                 mixOutTime: mixOutTime,
                 mixInCandidates: mixInCandidates.map(\.cue),
                 mixOutCandidates: mixOutCandidates.map(\.cue),
-                energyCurve: energyCurve.map(\.sample),
+                energyCurve: curve,
                 lowEnergyCurve: lowEnergyCurve.map(\.sample),
                 vocalActivityMask: vocalActivityMask,
-                vocalProbability: vocalProbability
+                vocalProbability: vocalProbability,
+                vocalWindows: TrackAnalysis.derivedVocalWindows(energyCurve: curve, vocalActivityMask: vocalActivityMask)
             )
         }
     }

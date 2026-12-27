@@ -53,13 +53,12 @@ final class ReplayEnrichment {
         self.spacing = spacing
         self.retryGap = retryGap
         self.shouldDrain = shouldDrain
+        facts.requestSpacing = spacing
         facts.cardProvider = { name in
-            try? await Task.sleep(for: spacing)
-            return await searchArtist(name)
+            await searchArtist(name)
         }
         facts.tagProvider = { name in
-            try? await Task.sleep(for: spacing)
-            return await genres(name)
+            await genres(name)
         }
     }
 

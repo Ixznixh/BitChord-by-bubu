@@ -23,14 +23,33 @@ struct HomeScreen: View {
     @AppStorage("ios_home_shelf_layout_v1") private var layoutData = Data()
     @State private var customizing = false
     @State private var snowfall = false
+    @State private var currentDate = Date()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     private var holidayActive: Bool {
         let cal = Calendar(identifier: .gregorian)
-        let comps = cal.dateComponents([.month, .day], from: Date())
+        let comps = cal.dateComponents([.month, .day], from: currentDate)
         let m = comps.month ?? 0
         let d = comps.day ?? 0
         return m == 12 || (m == 1 && d <= 6)
+    }
+
+    private func nextHolidayBoundary(after date: Date) -> Date {
+        let cal = Calendar(identifier: .gregorian)
+        let comps = cal.dateComponents([.year, .month, .day], from: date)
+        let year = comps.year ?? 2026
+        let m = comps.month ?? 1
+        let d = comps.day ?? 1
+        let target: DateComponents
+        if m == 12 {
+            target = DateComponents(year: year + 1, month: 1, day: 7, hour: 0, minute: 0, second: 0)
+        } else if m == 1 && d <= 6 {
+            target = DateComponents(year: year, month: 1, day: 7, hour: 0, minute: 0, second: 0)
+        } else {
+            target = DateComponents(year: year, month: 12, day: 1, hour: 0, minute: 0, second: 0)
+        }
+        return cal.date(from: target) ?? date.addingTimeInterval(86_400)
     }
 
     private var layout: HomeShelfLayout { HomeShelfLayout.decode(layoutData) }
@@ -101,6 +120,21 @@ struct HomeScreen: View {
                     .allowsHitTesting(false)
                     .ignoresSafeArea()
             }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { currentDate = Date() }
+        }
+        .task(id: currentDate) {
+            let boundary = nextHolidayBoundary(after: currentDate)
+            let remaining = boundary.timeIntervalSince(currentDate)
+            guard remaining > 0 else {
+                currentDate = Date()
+                return
+            }
+            let wait = min(remaining, 86_400)
+            try? await Task.sleep(for: .seconds(max(wait, 1)))
+            guard !Task.isCancelled else { return }
+            currentDate = Date()
         }
         .navigationTitle(L10n.listenNow)
         .navigationBarTitleDisplayMode(.large)

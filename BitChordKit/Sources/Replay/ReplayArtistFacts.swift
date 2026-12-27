@@ -176,6 +176,9 @@ public final class ReplayArtistFacts: ReplayArtistFactsReading, @unchecked Senda
     /// opened for months, sharing the app's HTTP client and session with playback. Saves once at
     /// the end rather than per answer — the cache holds every artist ever played, so rewriting it
     /// per lookup meant a few hundred kilobytes per artist during a backfill.
+    /// Spacing applied before each artist card/tag provider request when draining pending work.
+    public var requestSpacing: Duration = .zero
+
     public func resolvePending(shouldContinue: (@Sendable () async -> Bool)? = nil) async {
         while true {
             if let shouldContinue, !(await shouldContinue()) { break }
@@ -184,7 +187,19 @@ public final class ReplayArtistFacts: ReplayArtistFactsReading, @unchecked Senda
                 return pending.removeFirst()
             }
             guard let name else { break }
-            if replayBrowseId(for: name) == nil, let cardProvider {
+            let needsCard = lock.withLock {
+                guard let entry = known[key(name)] else { return true }
+                let retryMs = Int64(Self.retryIntervalDays) * 86_400_000
+                return entry.browseId == nil && nowMillis() - entry.cardAt > retryMs
+            }
+            if needsCard, let cardProvider {
+                if requestSpacing > .zero {
+                    try? await Task.sleep(for: requestSpacing)
+                }
+                if Task.isCancelled {
+                    lock.withLock { pending.insert(name, at: 0) }
+                    break
+                }
                 if let shouldContinue, !(await shouldContinue()) {
                     lock.withLock { pending.insert(name, at: 0) }
                     break
@@ -208,6 +223,13 @@ public final class ReplayArtistFacts: ReplayArtistFactsReading, @unchecked Senda
             }
             let enabled = lock.withLock { genresEnabled }
             if enabled, let tagProvider, (lock.withLock { known[key(name)]?.genres.isEmpty ?? true }) {
+                if requestSpacing > .zero {
+                    try? await Task.sleep(for: requestSpacing)
+                }
+                if Task.isCancelled {
+                    lock.withLock { pending.insert(name, at: 0) }
+                    break
+                }
                 if let shouldContinue, !(await shouldContinue()) {
                     lock.withLock { pending.insert(name, at: 0) }
                     break

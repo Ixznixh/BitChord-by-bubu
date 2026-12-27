@@ -322,6 +322,45 @@ public struct CurveWindow: Sendable, Equatable {
 public let automixVocalActiveThreshold = 0.25
 public let automixLevelFrameRate = 10.0
 
+public extension TrackAnalysis {
+    /// Converts `vocalActivityMask` aligned with `energyCurve` timestamps into a uniform 10 Hz
+    /// `CurveWindow` for `MixPlanner.sungShare`, supporting both fresh and restored analyses.
+    static func derivedVocalWindows(energyCurve: [EnergySample], vocalActivityMask: [Double]) -> [CurveWindow] {
+        let count = vocalActivityMask.count
+        guard count >= 2, energyCurve.count == count,
+              let firstTime = energyCurve.first?.time,
+              let lastTime = energyCurve.last?.time,
+              firstTime.isFinite, lastTime.isFinite, lastTime > firstTime else {
+            return []
+        }
+        let frameRate = automixLevelFrameRate
+        let sampleCount = Int(floor((lastTime - firstTime) * frameRate)) + 1
+        guard sampleCount >= 2 else { return [] }
+        var values: [Float] = []
+        values.reserveCapacity(sampleCount)
+        var cursor = 0
+        for i in 0..<sampleCount {
+            let t = firstTime + Double(i) / frameRate
+            while cursor + 1 < count - 1 && energyCurve[cursor + 1].time < t {
+                cursor += 1
+            }
+            let t0 = energyCurve[cursor].time
+            let t1 = energyCurve[cursor + 1].time
+            let v0 = vocalActivityMask[cursor]
+            let v1 = vocalActivityMask[cursor + 1]
+            let value: Double
+            if t1 > t0 && t >= t0 {
+                let frac = min(max((t - t0) / (t1 - t0), 0.0), 1.0)
+                value = v0 + (v1 - v0) * frac
+            } else {
+                value = v0
+            }
+            values.append(Float(value))
+        }
+        return [CurveWindow(startTime: firstTime, frameRate: frameRate, values: values)]
+    }
+}
+
 public func automixLevelFromRms(_ rms: Double) -> Double {
     rms <= 1e-3 ? 0 : min(max((20 * log10(rms) + 60) / 60, 0), 1)
 }

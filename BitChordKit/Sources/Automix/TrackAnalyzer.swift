@@ -672,6 +672,11 @@ public final class TrackAnalyzer: @unchecked Sendable {
 
         var downbeats = (headGrid?.downbeats ?? []) + (tailGrid?.downbeats ?? [])
         if downbeats.isEmpty { downbeats = features.downbeats }
+        // The model's mask where it ran, the DSP heuristic's where it didn't: the policy reads
+        // an absent mask and a neutral one identically, so a failed model pass would otherwise
+        // silently discard the estimate the DSP pass already had.
+        let vocalMask = Self.mergeMasks(size: features.energyCurve.count, head: head?.vocalMask, tail: tail?.vocalMask)
+            ?? features.vocalActivityMask
         return WholeTrack(analysis: TrackAnalysis(
             status: TrackAnalysis.statusReady,
             trackId: trackId,
@@ -695,12 +700,9 @@ public final class TrackAnalyzer: @unchecked Sendable {
             mixOutCandidates: features.mixOutCandidates,
             energyCurve: features.energyCurve,
             lowEnergyCurve: features.lowEnergyCurve,
-            // The model's mask where it ran, the DSP heuristic's where it didn't: the policy reads
-            // an absent mask and a neutral one identically, so a failed model pass would otherwise
-            // silently discard the estimate the DSP pass already had.
-            vocalActivityMask: Self.mergeMasks(size: features.energyCurve.count, head: head?.vocalMask, tail: tail?.vocalMask)
-                ?? features.vocalActivityMask,
-            vocalProbability: features.vocalProbability
+            vocalActivityMask: vocalMask,
+            vocalProbability: features.vocalProbability,
+            vocalWindows: TrackAnalysis.derivedVocalWindows(energyCurve: features.energyCurve, vocalActivityMask: vocalMask)
         ))
     }
 

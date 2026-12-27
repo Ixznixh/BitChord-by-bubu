@@ -162,9 +162,11 @@ public actor StreamResolver {
             inFlight.removeAll()
             if let route, route != "offline" {
                 offlineUntil = nil
-                let switchedOnline = lastOnlineRoute != nil && lastOnlineRoute != route
+                let hadPriorOnline = lastOnlineRoute != nil
+                let switchedOnline = hadPriorOnline && lastOnlineRoute != route
+                let firstOnlineWithState = !hadPriorOnline && (!recent.isEmpty || !unplayable.isEmpty)
                 lastOnlineRoute = route
-                if switchedOnline {
+                if switchedOnline || firstOnlineWithState {
                     sessionGeneration += 1
                     recent.removeAll()
                     unplayable.removeAll()
