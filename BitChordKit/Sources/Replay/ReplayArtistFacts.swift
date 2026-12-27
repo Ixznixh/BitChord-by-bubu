@@ -203,6 +203,7 @@ public final class ReplayArtistFacts: ReplayArtistFactsReading, @unchecked Senda
                     entry.cardAt = nowMillis()
                     known[k] = entry
                     dirty = true
+                    revisionValue += 1
                 }
             }
             let enabled = lock.withLock { genresEnabled }

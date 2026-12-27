@@ -381,25 +381,21 @@ public enum MixPlanner {
                 let inAnchor: Double
                 let entries: [Double]
                 if style.beatMatched, let inGrid {
-                    inAnchor = max(naturalEntry(into, inGrid, inSpan: inSpan), inStart)
+                    let gridFloor = max(inGrid.downbeatSec, inGrid.downbeatAtOrAfter(inStart))
+                    inAnchor = max(naturalEntry(into, inGrid, inSpan: inSpan), gridFloor)
                     let entryOffsets: [Int] = [0, -1, 1]
                     var unique: [Double] = []
                     for offset in entryOffsets {
                         let candidate: Double = inAnchor + Double(offset) * inGrid.phraseSec
-                        if candidate >= max(inGrid.downbeatSec, inStart) - 1e-6 {
-                            let clamped = max(candidate, inStart)
-                            if !unique.contains(clamped) {
-                                unique.append(clamped)
-                            }
+                        if candidate >= gridFloor - 1e-6 && !unique.contains(candidate) {
+                            unique.append(candidate)
                         }
                     }
-                    let downbeat = max(inGrid.downbeatSec, inStart)
-                    if inGrid.downbeatSec >= inStart - 1e-6 && !unique.contains(downbeat) {
-                        unique.append(downbeat)
+                    if inGrid.downbeatSec >= gridFloor - 1e-6 && !unique.contains(inGrid.downbeatSec) {
+                        unique.append(inGrid.downbeatSec)
                     }
                     if unique.isEmpty {
-                        let afterStart = inGrid.downbeatAtOrAfter(inStart)
-                        unique.append(afterStart >= inStart ? afterStart : inStart)
+                        unique.append(gridFloor)
                     }
                     entries = unique
                 } else {
@@ -429,28 +425,51 @@ public enum MixPlanner {
                 }
 
                 var mixIn = bestY
-                let clamped = max(inStart, clampMixIn(mixIn, into: into, blendInputSec: inSpan, durationSec: inDur))
-                if clamped < mixIn, let inGrid {
-                    let over = mixIn - clamped
-                    let byPhrase = mixIn - ceil(over / inGrid.phraseSec) * inGrid.phraseSec
-                    let byBar = mixIn - ceil(over / inGrid.barSec) * inGrid.barSec
-                    mixIn = byPhrase >= inStart ? byPhrase : (byBar >= inStart ? byBar : clamped)
+                var alignedFits = true
+                if style.beatMatched, let inGrid {
+                    let gridFloor = max(inGrid.downbeatSec, inGrid.downbeatAtOrAfter(inStart))
+                    let clamped = clampMixIn(mixIn, into: into, blendInputSec: inSpan, durationSec: inDur)
+                    if clamped < mixIn {
+                        let over = mixIn - clamped
+                        let byPhrase = mixIn - ceil(over / inGrid.phraseSec) * inGrid.phraseSec
+                        let byBar = mixIn - ceil(over / inGrid.barSec) * inGrid.barSec
+                        if byPhrase >= gridFloor - 1e-6 {
+                            mixIn = byPhrase
+                        } else if byBar >= gridFloor - 1e-6 {
+                            mixIn = byBar
+                        } else {
+                            alignedFits = false
+                        }
+                    }
+                    if mixIn < gridFloor - 1e-6 || (inDur > 0 && mixIn + inSpan > inDur) {
+                        alignedFits = false
+                    }
                 } else {
-                    mixIn = clamped
-                }
-                if inDur > 0, mixIn + inSpan > inDur {
-                    mixIn = inStart
+                    let clamped = max(inStart, clampMixIn(mixIn, into: into, blendInputSec: inSpan, durationSec: inDur))
+                    if clamped < mixIn, let inGrid {
+                        let over = mixIn - clamped
+                        let byPhrase = mixIn - ceil(over / inGrid.phraseSec) * inGrid.phraseSec
+                        let byBar = mixIn - ceil(over / inGrid.barSec) * inGrid.barSec
+                        mixIn = byPhrase >= inStart ? byPhrase : (byBar >= inStart ? byBar : clamped)
+                    } else {
+                        mixIn = clamped
+                    }
+                    if inDur > 0, mixIn + inSpan > inDur {
+                        mixIn = inStart
+                    }
                 }
 
-                return MixPlan(
-                    style: style, decision: decision, facts: facts,
-                    mixOutSec: bestX, mixInSec: mixIn,
-                    inStartDelaySec: style.inStartsAt * durationSec,
-                    durationSec: durationSec,
-                    rate: style.beatMatched ? rate : 1.0,
-                    bars: bars, beatSec: outGrid.beatSec, bassSwapAt: style.bassSwapAt,
-                    outBpm: outBpm, inBpm: inBpm
-                )
+                if alignedFits {
+                    return MixPlan(
+                        style: style, decision: decision, facts: facts,
+                        mixOutSec: bestX, mixInSec: mixIn,
+                        inStartDelaySec: style.inStartsAt * durationSec,
+                        durationSec: durationSec,
+                        rate: style.beatMatched ? rate : 1.0,
+                        bars: bars, beatSec: outGrid.beatSec, bassSwapAt: style.bassSwapAt,
+                        outBpm: outBpm, inBpm: inBpm
+                    )
+                }
             }
             decision = MixDecision(
                 style: MixStyles.style(.crossfade), selected: decision.selected,
@@ -510,6 +529,15 @@ public enum MixPlanner {
         } else {
             transitionStyle = .equalPower
         }
+        let exportedOutBPM: Double
+        let exportedInBPM: Double
+        if style.beatMatched, plan.outBpm > 0, plan.rate > 0 {
+            exportedOutBPM = plan.outBpm
+            exportedInBPM = plan.outBpm / plan.rate
+        } else {
+            exportedOutBPM = 0
+            exportedInBPM = 0
+        }
         return TransitionPlan(
             markerVisible: style.id != .seam,
             reason: plan.describe,
@@ -523,8 +551,8 @@ public enum MixPlanner {
             bassSwap: plan.bassSwapAt != nil,
             bassSwapFraction: plan.bassSwapAt ?? TransitionPlan.defaultHandoffFraction,
             filterSweep: style.usesFilters ? 1.0 : 0.0,
-            outgoingBPM: plan.outBpm,
-            incomingBPM: plan.inBpm,
+            outgoingBPM: exportedOutBPM,
+            incomingBPM: exportedInBPM,
             policyReasons: [plan.decision.strategy, plan.decision.why] + (plan.decision.substitute.map { [$0] } ?? []),
             beatSeconds: plan.beatSec ?? 0,
             echoSeconds: echo,

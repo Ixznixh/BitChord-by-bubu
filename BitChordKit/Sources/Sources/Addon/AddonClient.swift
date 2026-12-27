@@ -270,11 +270,14 @@ final class AddonClient: @unchecked Sendable {
     private func body(_ url: URL) async throws -> Data {
         var attempt = 0
         while true {
-            let wait = quietLock.withLock { quietUntil.timeIntervalSinceNow }
-            if wait > Self.maxCallWait {
-                throw AddonError.unavailable("This addon is rate limiting BitChord")
+            while true {
+                let wait = quietLock.withLock { quietUntil.timeIntervalSinceNow }
+                if wait > Self.maxCallWait {
+                    throw AddonError.unavailable("This addon is rate limiting BitChord")
+                }
+                guard wait > 0 else { break }
+                try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
             }
-            if wait > 0 { try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
 
             var request = URLRequest(url: url)
             request.setValue("application/json", forHTTPHeaderField: "Accept")
