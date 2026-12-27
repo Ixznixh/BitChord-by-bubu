@@ -761,6 +761,14 @@ final class AddonSourceTests: XCTestCase {
             return XCTFail("expected unavailable on long 429 cooldown, got \(result)")
         }
         XCTAssertLessThan(elapsed, 3.0, "a 60s Retry-After must fail fast rather than stalling playback")
+        XCTAssertEqual(server.requests(to: "/manifest.json").count, 1, "a long 429 cooldown must not retry manifest")
+
+        server.route("/search", .json(#"{"tracks":[]}"#))
+        let probe = await client.probeSearch()
+        guard case .failure(AddonError.unavailable) = probe else {
+            return XCTFail("expected unavailable during shared cooldown, got \(probe)")
+        }
+        XCTAssertTrue(server.requests(to: "/search").isEmpty, "cooldown from manifest must suppress /search without sending a request")
     }
 }
 
