@@ -80,6 +80,7 @@ public actor StreamResolver {
     private var inFlight: [ResolveKey: SharedWalk<ResolvedYouTubeStream>] = [:]
     private var sessionGeneration = 0
     private var routeGeneration = 0
+    private var successEpoch = 0
     private var lastNetworkKey: String?
     private var lastOnlineRoute: String?
     private var offlineUntil: Date?
@@ -157,9 +158,9 @@ public actor StreamResolver {
         let route = configuration.networkKey()
         if route != lastNetworkKey {
             lastNetworkKey = route
+            routeGeneration += 1
             inFlight.removeAll()
             if let route, route != "offline" {
-                routeGeneration += 1
                 offlineUntil = nil
                 let switchedOnline = lastOnlineRoute != nil && lastOnlineRoute != route
                 lastOnlineRoute = route
@@ -337,6 +338,7 @@ public actor StreamResolver {
         inFlight[key] = walk
         let generation = sessionGeneration
         let routeGen = routeGeneration
+        let walkSuccessEpoch = successEpoch
         // Unstructured, so a caller giving up cancels only its own wait, never the walk another
         // caller may still be waiting on. Unregistered by the walk's own completion rather than
         // by an awaiter, which is the difference between coalescing and only appearing to.
@@ -344,7 +346,8 @@ public actor StreamResolver {
             let result: Result<ResolvedYouTubeStream, Error>
             do {
                 let stream = try await self.resolveUncached(
-                    key.videoId, preferDolby: key.preferDolby, generation: generation, routeGeneration: routeGen
+                    key.videoId, preferDolby: key.preferDolby,
+                    generation: generation, routeGeneration: routeGen, successEpoch: walkSuccessEpoch
                 )
                 // Only cache when the session/preference generation still matches; still return
                 // the resolved stream to callers already awaiting this walk instead of failing
@@ -352,6 +355,7 @@ public actor StreamResolver {
                 if generation == self.sessionGeneration {
                     self.remember(stream, for: key)
                     if routeGen == self.routeGeneration {
+                        self.successEpoch += 1
                         self.offlineUntil = nil
                     }
                     await self.networkBlock.recordServed()
@@ -376,19 +380,19 @@ public actor StreamResolver {
     static let embeddedWarmUpRetries = 5
     static let embeddedWarmUpInterval: TimeInterval = 1.5
 
-    private func resolveUncached(_ videoId: String, preferDolby: Bool, generation: Int, routeGeneration routeGen: Int) async throws -> ResolvedYouTubeStream {
+    private func resolveUncached(_ videoId: String, preferDolby: Bool, generation: Int, routeGeneration routeGen: Int, successEpoch walkSuccessEpoch: Int) async throws -> ResolvedYouTubeStream {
         do {
-            return try await resolveWithPreference(videoId, preferDolby: preferDolby, generation: generation, routeGeneration: routeGen)
+            return try await resolveWithPreference(videoId, preferDolby: preferDolby, generation: generation, routeGeneration: routeGen, successEpoch: walkSuccessEpoch)
         } catch StreamResolutionError.noPlayableStream where preferDolby {
             if let until = offlineUntil, now() < until {
                 throw StreamResolutionError.noPlayableStream(detail: "offline (cooling down)")
             }
             streamLog.warning("Dolby/multichannel walk failed for \(videoId, privacy: .public); retrying with stereo AAC")
-            return try await resolveWithPreference(videoId, preferDolby: false, generation: generation, routeGeneration: routeGen)
+            return try await resolveWithPreference(videoId, preferDolby: false, generation: generation, routeGeneration: routeGen, successEpoch: walkSuccessEpoch)
         }
     }
 
-    private func resolveWithPreference(_ videoId: String, preferDolby: Bool, generation: Int, routeGeneration routeGen: Int) async throws -> ResolvedYouTubeStream {
+    private func resolveWithPreference(_ videoId: String, preferDolby: Bool, generation: Int, routeGeneration routeGen: Int, successEpoch walkSuccessEpoch: Int) async throws -> ResolvedYouTubeStream {
         let started = now()
         let selection = StreamSelection.playback(
             maxKbps: configuration.playbackCeilingKbps(),
@@ -440,7 +444,7 @@ public actor StreamResolver {
                 if verdict == .refused { await extractor.noteProbe(profileId: found.profileId, ok: false) }
                 skip.insert(found.profileId)
             case .exhausted(let permanent, _, let detail, let unavailable, let offline):
-                if offline, generation == sessionGeneration, routeGen == routeGeneration {
+                if offline, generation == sessionGeneration, routeGen == routeGeneration, walkSuccessEpoch == successEpoch {
                     offlineUntil = now().addingTimeInterval(Self.offlineCooldown)
                 }
                 if let warmingUp, let stream = await waitOut(warmingUp, videoId: videoId, started: started) {

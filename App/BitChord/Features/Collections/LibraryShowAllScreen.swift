@@ -175,7 +175,7 @@ struct LibraryShowAllScreen: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(useGridForSpotifyPage ? "List view" : "Grid view")
+                .accessibilityLabel(useGridForSpotifyPage ? L10n.listView : L10n.gridView)
                 .accessibilityIdentifier("libraryShowAll.layoutToggle")
             }
         }

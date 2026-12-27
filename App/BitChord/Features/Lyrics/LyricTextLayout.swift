@@ -216,6 +216,10 @@ final class LyricTextLayout {
     /// (`ം`, `ൻ`, `ाँ`) sweep cleanly from true start to true end.
     private func wordEdgeSpan(_ word: Range<Int>, row index: Int) -> (from: CGFloat, to: CGFloat) {
         let row = rows[index]
+        let endEdge = rightToLeftText ? row.left : row.right
+        if let cut = row.truncatedFrom, word.lowerBound >= cut {
+            return (endEdge, endEdge)
+        }
         let clampedStart = max(word.lowerBound, row.characters.lowerBound)
         let clampedEnd = min(word.upperBound, row.characters.upperBound)
         if clampedEnd > clampedStart {

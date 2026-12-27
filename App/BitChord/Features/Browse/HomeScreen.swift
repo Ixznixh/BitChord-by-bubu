@@ -183,12 +183,14 @@ struct HomeScreen: View {
                     Button {
                         withAnimation(.easeInOut(duration: 0.25)) { snowfall.toggle() }
                     } label: {
-                        Label("Snow", systemImage: "snowflake")
+                        Label(reduceMotion ? "Snow (Off)" : "Snow", systemImage: "snowflake")
                             .font(.subheadline)
                     }
                     .buttonStyle(.bordered)
-                    .tint(snowfall ? .cyan : .secondary)
-                    .accessibilityAddTraits(snowfall ? .isSelected : [])
+                    .tint(!reduceMotion && snowfall ? .cyan : .secondary)
+                    .disabled(reduceMotion)
+                    .accessibilityAddTraits(!reduceMotion && snowfall ? .isSelected : [])
+                    .accessibilityValue(reduceMotion ? "Unavailable with Reduce Motion" : "")
                     .accessibilityIdentifier("home.holidaySnow")
                 }
             }

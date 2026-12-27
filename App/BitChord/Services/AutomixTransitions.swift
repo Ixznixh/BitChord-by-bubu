@@ -97,15 +97,8 @@ final class AutomixTransitionPlanner: TransitionPlanning {
         if TransitionPlanner.blockedText.firstMatch(in: pairText, range: NSRange(pairText.startIndex..., in: pairText)) != nil {
             plan = TransitionPlanner.blocked("blocked-speech-or-live")
         } else if usesV112MixPlanner {
-            let outAlbumId = outgoing.albumId ?? ""
-            let outAlbumName = outgoing.albumName ?? ""
-            let inAlbumName = incoming.albumName ?? ""
-            let artistsMatch = !outgoing.artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && outgoing.artist.caseInsensitiveCompare(incoming.artist) == .orderedSame
-            let sameAlbum = (!outAlbumId.isEmpty && outAlbumId == incoming.albumId)
-                || (!outAlbumName.isEmpty
-                    && outAlbumName.caseInsensitiveCompare(inAlbumName) == .orderedSame
-                    && artistsMatch)
+            // TransitionContext does not yet expose an explicit sequential-album signal; leave
+            // seamReason unset so shuffled or manually queued album siblings still mix normally.
             let mixPlan = MixPlanner.plan(MixPlanInput(
                 out: current,
                 into: next,
@@ -115,7 +108,7 @@ final class AutomixTransitionPlanner: TransitionPlanning {
                 inDurationSec: incomingDuration ?? 0,
                 earliestOutSec: context.position,
                 maxBars: 16,
-                seamReason: sameAlbum ? "same album" : nil
+                seamReason: nil
             ))
             plan = MixPlanner.toTransitionPlan(mixPlan)
         } else {

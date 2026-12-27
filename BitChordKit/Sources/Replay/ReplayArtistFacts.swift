@@ -185,6 +185,10 @@ public final class ReplayArtistFacts: ReplayArtistFactsReading, @unchecked Senda
             }
             guard let name else { break }
             if replayBrowseId(for: name) == nil, let cardProvider {
+                if let shouldContinue, !(await shouldContinue()) {
+                    lock.withLock { pending.insert(name, at: 0) }
+                    break
+                }
                 // Only when the hit is actually this artist. A search for a name nobody has
                 // heard of still returns *something*, and filing a stranger's photograph under
                 // someone else's name is worse than keeping the sleeve.
@@ -203,6 +207,10 @@ public final class ReplayArtistFacts: ReplayArtistFactsReading, @unchecked Senda
             }
             let enabled = lock.withLock { genresEnabled }
             if enabled, let tagProvider, (lock.withLock { known[key(name)]?.genres.isEmpty ?? true }) {
+                if let shouldContinue, !(await shouldContinue()) {
+                    lock.withLock { pending.insert(name, at: 0) }
+                    break
+                }
                 if let tags = await tagProvider(name) {
                     let genres = tags.lazy.compactMap(Self.canonical).reduce(into: [String]()) { acc, genre in
                         if !acc.contains(genre) { acc.append(genre) }

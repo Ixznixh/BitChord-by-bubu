@@ -100,6 +100,12 @@ final class ReplayEnrichment {
 
     private func performTrackLookup(_ videoId: String) async {
         if let at = retryAt[videoId], ContinuousClock.now < at { return }
+        guard shouldDrain() else {
+            if !asked.contains(videoId), deferredTrackSet.insert(videoId).inserted {
+                deferredTracks.insert(videoId, at: 0)
+            }
+            return
+        }
         guard asked.insert(videoId).inserted else { return }
         guard let found = try? await self.trackLinks(videoId) else {
             // A failure is not an answer: forgotten, so a later sample asks again.

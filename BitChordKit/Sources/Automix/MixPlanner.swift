@@ -331,11 +331,15 @@ public enum MixPlanner {
         let inBpm = inGrid?.bpm ?? 0
 
         if decision.style.id == .seam {
-            let dur = decision.style.seconds ?? 0.08
+            let desired = decision.style.seconds ?? 0.08
+            let mixOut = max(earliest, audibleEnd - desired)
+            let remaining = max(0.0, audibleEnd - mixOut)
+            let dur = min(desired, remaining)
+            let mixIn = max(inStart, clampMixIn(inStart, into: into, blendInputSec: dur, durationSec: inDur))
             return MixPlan(
                 style: decision.style, decision: decision, facts: facts,
-                mixOutSec: max(earliest, audibleEnd - dur),
-                mixInSec: clampMixIn(inStart, into: into, blendInputSec: dur, durationSec: inDur),
+                mixOutSec: mixOut,
+                mixInSec: mixIn,
                 inStartDelaySec: 0, durationSec: dur, rate: 1,
                 bars: nil, beatSec: nil, bassSwapAt: nil, outBpm: outBpm, inBpm: inBpm
             )
@@ -371,28 +375,35 @@ public enum MixPlanner {
                 blendIn = Double(bars) * outGrid.barSec
                 exits = bars > 0 ? [x] : []
             }
-            if bars > 0, !exits.isEmpty {
+            if bars >= style.minBars, !exits.isEmpty {
                 let durationSec = blendIn
                 let inSpan = style.beatMatched ? durationSec * rate : durationSec * (1 - style.inStartsAt)
                 let inAnchor: Double
                 let entries: [Double]
                 if style.beatMatched, let inGrid {
-                    inAnchor = naturalEntry(into, inGrid, inSpan: inSpan)
+                    inAnchor = max(naturalEntry(into, inGrid, inSpan: inSpan), inStart)
                     let entryOffsets: [Int] = [0, -1, 1]
                     var unique: [Double] = []
                     for offset in entryOffsets {
                         let candidate: Double = inAnchor + Double(offset) * inGrid.phraseSec
-                        if candidate >= inGrid.downbeatSec - 1e-6 && !unique.contains(candidate) {
-                            unique.append(candidate)
+                        if candidate >= max(inGrid.downbeatSec, inStart) - 1e-6 {
+                            let clamped = max(candidate, inStart)
+                            if !unique.contains(clamped) {
+                                unique.append(clamped)
+                            }
                         }
                     }
-                    let downbeat = inGrid.downbeatSec
-                    if !unique.contains(downbeat) {
+                    let downbeat = max(inGrid.downbeatSec, inStart)
+                    if inGrid.downbeatSec >= inStart - 1e-6 && !unique.contains(downbeat) {
                         unique.append(downbeat)
+                    }
+                    if unique.isEmpty {
+                        let afterStart = inGrid.downbeatAtOrAfter(inStart)
+                        unique.append(afterStart >= inStart ? afterStart : inStart)
                     }
                     entries = unique
                 } else {
-                    inAnchor = inGrid?.downbeatSec ?? inStart
+                    inAnchor = max(inGrid?.downbeatSec ?? inStart, inStart)
                     entries = [inAnchor]
                 }
 
@@ -418,14 +429,17 @@ public enum MixPlanner {
                 }
 
                 var mixIn = bestY
-                let clamped = clampMixIn(mixIn, into: into, blendInputSec: inSpan, durationSec: inDur)
+                let clamped = max(inStart, clampMixIn(mixIn, into: into, blendInputSec: inSpan, durationSec: inDur))
                 if clamped < mixIn, let inGrid {
                     let over = mixIn - clamped
                     let byPhrase = mixIn - ceil(over / inGrid.phraseSec) * inGrid.phraseSec
                     let byBar = mixIn - ceil(over / inGrid.barSec) * inGrid.barSec
-                    mixIn = byPhrase >= 0 ? byPhrase : (byBar >= 0 ? byBar : clamped)
+                    mixIn = byPhrase >= inStart ? byPhrase : (byBar >= inStart ? byBar : clamped)
                 } else {
                     mixIn = clamped
+                }
+                if inDur > 0, mixIn + inSpan > inDur {
+                    mixIn = inStart
                 }
 
                 return MixPlan(
@@ -460,7 +474,7 @@ public enum MixPlanner {
         return MixPlan(
             style: style, decision: decision, facts: facts,
             mixOutSec: max(earliest, audibleEnd - endGuardSec - durationSec),
-            mixInSec: clampMixIn(inStart, into: into, blendInputSec: durationSec * (1.0 - style.inStartsAt), durationSec: inDur),
+            mixInSec: max(inStart, clampMixIn(inStart, into: into, blendInputSec: durationSec * (1.0 - style.inStartsAt), durationSec: inDur)),
             inStartDelaySec: style.inStartsAt * durationSec,
             durationSec: durationSec, rate: 1,
             bars: nil, beatSec: nil, bassSwapAt: style.bassSwapAt, outBpm: outBpm, inBpm: inBpm
