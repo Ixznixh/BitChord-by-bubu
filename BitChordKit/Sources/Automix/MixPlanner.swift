@@ -213,10 +213,13 @@ public enum MixPlanner {
             let b = min(w.values.count, Int(floor((to - w.startTime) * w.frameRate)))
             guard b > a else { continue }
             for i in a..<b {
+                let value = Double(w.values[i])
+                // Exclude unmeasured sentinel samples (`< 0` or non-finite) from both count and coverage.
+                guard value.isFinite, value >= 0 else { continue }
                 count += 1
-                if Double(w.values[i]) > vocalActive { sung += 1 }
+                if value > vocalActive { sung += 1 }
+                covered += 1.0 / w.frameRate
             }
-            covered += Double(b - a) / w.frameRate
         }
         return (count > 0 && covered >= (to - from) * 0.8) ? Double(sung) / Double(count) : nil
     }

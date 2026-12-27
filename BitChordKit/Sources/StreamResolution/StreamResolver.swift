@@ -157,6 +157,7 @@ public actor StreamResolver {
         guard YouTubeVideoId.isValid(videoId) else { throw StreamResolutionError.invalidVideoId(videoId) }
         let route = configuration.networkKey()
         if route != lastNetworkKey {
+            let previousRoute = lastNetworkKey
             lastNetworkKey = route
             routeGeneration += 1
             inFlight.removeAll()
@@ -164,9 +165,9 @@ public actor StreamResolver {
                 offlineUntil = nil
                 let hadPriorOnline = lastOnlineRoute != nil
                 let switchedOnline = hadPriorOnline && lastOnlineRoute != route
-                let firstOnlineWithState = !hadPriorOnline && (!recent.isEmpty || !unplayable.isEmpty)
+                let firstOnline = !hadPriorOnline && (previousRoute == "offline" || !recent.isEmpty || !unplayable.isEmpty)
                 lastOnlineRoute = route
-                if switchedOnline || firstOnlineWithState {
+                if switchedOnline || firstOnline {
                     sessionGeneration += 1
                     recent.removeAll()
                     unplayable.removeAll()

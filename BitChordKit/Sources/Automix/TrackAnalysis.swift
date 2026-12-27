@@ -323,8 +323,14 @@ public let automixVocalActiveThreshold = 0.25
 public let automixLevelFrameRate = 10.0
 
 public extension TrackAnalysis {
+    /// Sentinel `TrackAnalyzer` writes for unmeasured entries in `vocalActivityMask`.
+    static let neutralVocalActivity = 0.5
+    /// Sentinel emitted in `vocalWindows` for unmeasured regions (keeps `Equatable` reflexive).
+    static let unknownVocalValue: Float = -1
+
     /// Converts `vocalActivityMask` aligned with `energyCurve` timestamps into a uniform 10 Hz
-    /// `CurveWindow` for `MixPlanner.sungShare`, supporting both fresh and restored analyses.
+    /// `CurveWindow` for `MixPlanner.sungShare`, marking unmeasured (`neutralVocalActivity`,
+    /// negative, or non-finite) entries as `unknownVocalValue` instead of interpolating fake values.
     static func derivedVocalWindows(energyCurve: [EnergySample], vocalActivityMask: [Double]) -> [CurveWindow] {
         let count = vocalActivityMask.count
         guard count >= 2, energyCurve.count == count,
@@ -333,6 +339,10 @@ public extension TrackAnalysis {
               firstTime.isFinite, lastTime.isFinite, lastTime > firstTime else {
             return []
         }
+        func isKnown(_ v: Double) -> Bool {
+            v.isFinite && v >= 0 && v != neutralVocalActivity
+        }
+        guard vocalActivityMask.contains(where: isKnown) else { return [] }
         let frameRate = automixLevelFrameRate
         let sampleCount = Int(floor((lastTime - firstTime) * frameRate)) + 1
         guard sampleCount >= 2 else { return [] }
@@ -348,14 +358,18 @@ public extension TrackAnalysis {
             let t1 = energyCurve[cursor + 1].time
             let v0 = vocalActivityMask[cursor]
             let v1 = vocalActivityMask[cursor + 1]
-            let value: Double
-            if t1 > t0 && t >= t0 {
+            let value: Float
+            if abs(t - t0) <= 1e-9 {
+                value = isKnown(v0) ? Float(v0) : unknownVocalValue
+            } else if abs(t - t1) <= 1e-9 {
+                value = isKnown(v1) ? Float(v1) : unknownVocalValue
+            } else if t1 > t0 && t > t0 && isKnown(v0) && isKnown(v1) {
                 let frac = min(max((t - t0) / (t1 - t0), 0.0), 1.0)
-                value = v0 + (v1 - v0) * frac
+                value = Float(v0 + (v1 - v0) * frac)
             } else {
-                value = v0
+                value = unknownVocalValue
             }
-            values.append(Float(value))
+            values.append(value)
         }
         return [CurveWindow(startTime: firstTime, frameRate: frameRate, values: values)]
     }

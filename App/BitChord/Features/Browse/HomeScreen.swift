@@ -121,6 +121,9 @@ struct HomeScreen: View {
                     .ignoresSafeArea()
             }
         }
+        .onAppear {
+            currentDate = Date()
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { currentDate = Date() }
         }
