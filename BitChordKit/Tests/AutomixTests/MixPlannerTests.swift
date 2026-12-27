@@ -120,7 +120,7 @@ final class MixPlannerTests: XCTestCase {
         XCTAssertEqual(phrased.decision.strategy, "phrase")
         XCTAssertEqual(phrased.rate, 1)
 
-        let soft = makePlan(analysis(tailBeats: beats(0.4), contentEnd: 231), analysis(audibleStart: 1.2))
+        let soft = makePlan(analysis(contentEnd: 231, tailBeats: beats(0.4)), analysis(audibleStart: 1.2))
         XCTAssertEqual(soft.style.id, .softLanding)
         XCTAssertEqual(soft.mixOutSec + soft.durationSec, 230.7, accuracy: 1e-6)
         XCTAssertEqual(soft.mixInSec, 1.2, accuracy: 1e-6)
