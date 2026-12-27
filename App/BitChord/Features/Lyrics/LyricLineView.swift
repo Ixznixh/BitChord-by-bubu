@@ -285,7 +285,7 @@ final class LyricLineUIView: UIView, LyricClockListener {
         let line = line, origin = origin, bounds = bounds, rises = style.rises
         let scale = dimLayer.contentsScale, sigma = glowSigma(scale: scale)
         if now {
-            let drawn = LyricLiveLine.draw(line: line, layout: layout, origin: origin, rises: rises, scale: scale, glowSigma: sigma)
+            let drawn = LyricLiveLine.draw(line: line, layout: layout, origin: origin, bounds: bounds, rises: rises, scale: scale, glowSigma: sigma)
             live = LyricLiveLine(line: line, layout: layout, origin: origin, bounds: bounds, drawn: drawn)
             return
         }
@@ -298,7 +298,7 @@ final class LyricLineUIView: UIView, LyricClockListener {
             // Its own layout: TextKit's objects belong to the thread that uses them.
             let own = LyricTextLayout(text: text, typeface: typeface, width: width, side: side,
                                       rightToLeftLayout: rightToLeftLayout, maxLines: maxLines)
-            let drawn = LyricLiveLine.draw(line: line, layout: own, origin: origin, rises: rises, scale: scale, glowSigma: sigma)
+            let drawn = LyricLiveLine.draw(line: line, layout: own, origin: origin, bounds: bounds, rises: rises, scale: scale, glowSigma: sigma)
             DispatchQueue.main.async { [weak self] in
                 MainActor.assumeIsolated {
                     guard let self, self.preparing == generation else { return }
@@ -437,30 +437,80 @@ private final class LyricLiveLine {
         var bloom: (image: CGImage, frame: CGRect)?
     }
 
+    /// True when slicing a row into per-word `glyphRange(forCharacterRange:)` images could drop
+    /// or break shaped glyphs (Indic matras/conjuncts/anusvara/chillu, RTL scripts, combining
+    /// marks, Thai/CJK, emoji, or mixed fallback-font punctuation).
+    private static func needsWholeRowDraw(_ text: String, characters: Range<Int>) -> Bool {
+        let ns = text as NSString
+        guard characters.lowerBound >= 0, characters.upperBound <= ns.length else { return true }
+        let slice = ns.substring(with: NSRange(location: characters.lowerBound, length: characters.count))
+        return slice.unicodeScalars.contains { $0.value >= 0x0300 }
+    }
+
     /// Draws every piece of `line`. Touches nothing shared, so it runs off the main thread with
     /// a layout of its own.
-    static func draw(line: LyricLine, layout: LyricTextLayout, origin: CGPoint, rises: Bool, scale: CGFloat, glowSigma: CGFloat) -> [Drawn] {
+    static func draw(line: LyricLine, layout: LyricTextLayout, origin: CGPoint, bounds: CGRect, rises: Bool, scale: CGFloat, glowSigma: CGFloat) -> [Drawn] {
         var drawn: [Drawn] = []
         let fontSize = layout.typeface.size
         let spans = line.wordSpans
+        let wholePad = max(fontSize * 0.5, 16)
         for (rowIndex, row) in layout.rows.enumerated() {
             let pad = fontSize * 0.3
+            func wholeRowPiece() -> Drawn? {
+                guard row.glyphs.length > 0 else { return nil }
+                let minX = min(row.left + origin.x - wholePad, 0)
+                let maxX = max(row.right + origin.x + wholePad, bounds.width)
+                let frame = CGRect(
+                    x: minX,
+                    y: row.top + origin.y - wholePad,
+                    width: maxX - minX,
+                    height: (row.bottom - row.top) + wholePad * 2
+                ).integral
+                guard let image = image(frame, scale: scale, draw: { layout.draw(row.glyphs, at: origin) }) else { return nil }
+                return Drawn(row: rowIndex, word: nil, image: image, frame: frame)
+            }
+
+            // Rows with complex shaping, combining marks, fallback fonts, ellipses, or no lift draw
+            // identically to `restingPicture()` — one intact `row.glyphs` image with the smooth
+            // gradient sweep running over it, so no glyph or punctuation mark is ever dropped.
+            guard rises, row.truncatedFrom == nil, !needsWholeRowDraw(layout.text, characters: row.characters) else {
+                if let piece = wholeRowPiece() { drawn.append(piece) }
+                continue
+            }
+
+            var rowPieces: [Drawn] = []
+            var sliceFailed = false
             func add(from: CGFloat, to: CGFloat, word: Int?, glyphs: NSRange) {
+                guard to > from, glyphs.length > 0 else { return }
                 let frame = CGRect(x: from + origin.x - pad, y: row.top + origin.y - pad,
                                    width: to - from + pad * 2, height: row.bottom - row.top + pad * 2).integral
-                guard let image = image(frame, scale: scale, draw: { layout.draw(glyphs, at: origin) }) else { return }
-                drawn.append(Drawn(row: rowIndex, word: word, image: image, frame: frame))
+                guard let image = image(frame, scale: scale, draw: { layout.draw(glyphs, at: origin) }) else {
+                    sliceFailed = true
+                    return
+                }
+                rowPieces.append(Drawn(row: rowIndex, word: word, image: image, frame: frame))
             }
             func add(_ characters: Range<Int>, word: Int?) {
                 guard !characters.isEmpty else { return }
+                let requested = NSRange(location: characters.lowerBound, length: characters.count)
+                var actual = NSRange(location: 0, length: 0)
+                let glyphs = layout.layoutManager.glyphRange(forCharacterRange: requested, actualCharacterRange: &actual)
+                // If TextKit expanded the glyph run past the requested slice (e.g. a ligature or
+                // kerning cluster crossing a word boundary), keep the whole row intact instead.
+                if actual.location == NSNotFound || actual.location < requested.location || NSMaxRange(actual) > NSMaxRange(requested) {
+                    sliceFailed = true
+                    return
+                }
                 let (from, to) = layout.span(characters, row: rowIndex)
-                add(from: from, to: to, word: word, glyphs: layout.glyphs(for: characters))
-            }
-            // Nothing on the row moves: one piece, drawn the way a line at rest is, so a row cut
-            // for an ellipsis keeps it and never shows the words it hides.
-            guard rises, row.truncatedFrom == nil else {
-                add(from: row.left, to: row.right, word: nil, glyphs: row.glyphs)
-                continue
+                if to <= from && glyphs.length > 0 {
+                    let ns = layout.text as NSString
+                    let slice = ns.substring(with: requested)
+                    if slice.unicodeScalars.contains(where: { !$0.properties.isWhitespace }) {
+                        sliceFailed = true
+                        return
+                    }
+                }
+                add(from: from, to: to, word: word, glyphs: glyphs)
             }
 
             var at = row.characters.lowerBound
@@ -471,8 +521,10 @@ private final class LyricLiveLine {
                 guard start < end else { continue }
                 add(at..<start, word: nil)
                 at = end
+                if sliceFailed { break }
                 guard rises, let held = line.growingAt(index) else {
                     add(start..<end, word: rises ? index : nil)
+                    if sliceFailed { break }
                     continue
                 }
                 // Letter by letter, each about its own centre, drawn at the screen's resolution like
@@ -484,14 +536,25 @@ private final class LyricLiveLine {
                     let half = CGSize(width: (to - from) / 2 + fontSize * 0.4, height: (row.bottom - row.top) / 2 + fontSize * 0.3)
                     let frame = CGRect(x: center.x - half.width, y: center.y - half.height, width: half.width * 2, height: half.height * 2).integral
                     let letter = { layout.draw(layout.glyphs(for: char..<(char + 1)), at: origin) }
-                    guard let image = image(frame, scale: scale, draw: letter) else { continue }
+                    guard let image = image(frame, scale: scale, draw: letter) else {
+                        sliceFailed = true
+                        break
+                    }
                     let room = ceil(glowSigma * 3 / scale)
                     let glowFrame = frame.insetBy(dx: -room, dy: -room)
-                    drawn.append(Drawn(row: rowIndex, word: index, held: held, letter: char - span.lowerBound, image: image, frame: frame, pivot: center,
-                                       bloom: bloom(glowFrame, scale: scale, sigma: glowSigma, draw: letter).map { ($0, glowFrame) }))
+                    rowPieces.append(Drawn(row: rowIndex, word: index, held: held, letter: char - span.lowerBound, image: image, frame: frame, pivot: center,
+                                           bloom: bloom(glowFrame, scale: scale, sigma: glowSigma, draw: letter).map { ($0, glowFrame) }))
                 }
+                if sliceFailed { break }
             }
-            add(at..<row.characters.upperBound, word: nil)
+            if !sliceFailed {
+                add(at..<row.characters.upperBound, word: nil)
+            }
+            if sliceFailed {
+                if let piece = wholeRowPiece() { drawn.append(piece) }
+            } else {
+                drawn.append(contentsOf: rowPieces)
+            }
         }
         return drawn
     }

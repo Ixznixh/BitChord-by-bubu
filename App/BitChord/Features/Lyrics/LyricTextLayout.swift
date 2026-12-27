@@ -198,6 +198,7 @@ final class LyricTextLayout {
         // Past the ellipsis nothing is drawn: the sweep's edge waits at the row's end.
         if let cut = row.truncatedFrom, offset >= cut { return endEdge }
         let glyph = layoutManager.glyphIndexForCharacter(at: offset)
+        guard glyph < layoutManager.numberOfGlyphs else { return endEdge }
         let box = layoutManager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
         let leading = rightToLeftText ? box.maxX : box.minX
         return min(max(leading, row.left), row.right)
@@ -210,6 +211,38 @@ final class LyricTextLayout {
         return (min(a, b), max(a, b))
     }
 
+    /// Reading-direction extent of a whole shaped word on `row`, using the union of its glyphs so
+    /// reordered split vowel signs (e.g. Malayalam `ോ`, Tamil `ொ`, Hindi `ि`) and trailing marks
+    /// (`ം`, `ൻ`, `ाँ`) sweep cleanly from true start to true end.
+    private func wordEdgeSpan(_ word: Range<Int>, row index: Int) -> (from: CGFloat, to: CGFloat) {
+        let row = rows[index]
+        let clampedStart = max(word.lowerBound, row.characters.lowerBound)
+        let clampedEnd = min(word.upperBound, row.characters.upperBound)
+        if clampedEnd > clampedStart {
+            let wordGlyphs = layoutManager.glyphRange(
+                forCharacterRange: NSRange(location: clampedStart, length: clampedEnd - clampedStart),
+                actualCharacterRange: nil
+            )
+            if wordGlyphs.location != NSNotFound, wordGlyphs.length > 0, NSMaxRange(wordGlyphs) <= layoutManager.numberOfGlyphs {
+                let box = layoutManager.boundingRect(forGlyphRange: wordGlyphs, in: container)
+                if !box.isNull, !box.isEmpty {
+                    let minX = max(box.minX, row.left)
+                    let maxX = min(box.maxX, row.right)
+                    if rightToLeftText {
+                        let from = clampedStart <= row.characters.lowerBound ? row.right : maxX
+                        let to = clampedEnd >= row.characters.upperBound ? row.left : minX
+                        return (from, to)
+                    } else {
+                        let from = clampedStart <= row.characters.lowerBound ? row.left : minX
+                        let to = clampedEnd >= row.characters.upperBound ? row.right : maxX
+                        return (from, to)
+                    }
+                }
+            }
+        }
+        return (x(ofBoundary: word.lowerBound, row: index), x(ofBoundary: word.upperBound, row: index))
+    }
+
     /// Where the sweep's edge is on `row` for a fractional character count (Android's
     /// `horizontalAt`). Inside one of `spans` (a timed word) that sits whole on the row, the count
     /// is read as a share of the word and laid across its width, so the edge crosses a word at one
@@ -220,8 +253,7 @@ final class LyricTextLayout {
         let row = rows[index]
         if let word = spans.first(where: { Float($0.lowerBound) <= revealed && revealed < Float($0.upperBound) }),
            word.lowerBound >= row.characters.lowerBound, word.upperBound <= row.characters.upperBound {
-            let from = x(ofBoundary: word.lowerBound, row: index)
-            let to = x(ofBoundary: word.upperBound, row: index)
+            let (from, to) = wordEdgeSpan(word, row: index)
             return from + (to - from) * CGFloat(revealed - Float(word.lowerBound)) / CGFloat(word.count)
         }
         let whole = min(max(Int(revealed), row.characters.lowerBound), row.characters.upperBound)
