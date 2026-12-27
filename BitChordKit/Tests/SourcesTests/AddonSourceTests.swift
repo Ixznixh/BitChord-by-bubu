@@ -752,8 +752,8 @@ final class AddonSourceTests: XCTestCase {
     }
 
     func testLongRateLimitCooldownFailsFastInsteadOfStalling() async {
-        server.route("/manifest.json", .init(status: 429, headers: ["Retry-After": "60"], body: ""))
-        let client = AddonClient(baseUrl: FakeAddonServer.base, session: server.session, atmosWanted: { false })
+        server.route("/manifest.json", .init(statusCode: 429, headers: ["Retry-After": "60"]))
+        let client = AddonClient(baseUrl: FakeAddonServer.base, session: server.stub.makeSession(), atmosWanted: { false })
         let started = Date()
         let result = await client.manifest()
         let elapsed = Date().timeIntervalSince(started)
