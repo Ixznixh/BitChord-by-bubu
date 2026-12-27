@@ -139,16 +139,13 @@ struct SegmentedAudioSource: AudioRangeDataSource {
     /// and it costs a round trip, so this is short: 10 s is a long gap for a player waiting
     /// on its first audio, and long enough for a slow first byte on a busy link.
     static let stallWindow: Duration = .seconds(10)
-    /// What a window has to bring or the read is cut: 16 kB/s, 128 kbps. URLSession's limit is 30 s
-    /// between bytes, which a trickle never reaches. Fixed rather than a share of the stream's
-    /// bitrate: an add-on's segmented copies are lossless or Atmos, several times this, and a
-    /// hi-res copy's share could exceed a link that is merely slow. Cut on such a link, a read loses
-    /// a round trip and nothing it received.
-    static let stallFloorBytes: Int64 = 160 * 1_024
-    /// How many times one slice's read is cut before it fails as timed out. Three windows bringing
-    /// nothing are the 30 s URLSession gave a dead read, so a dead link fails no later than before.
+    /// What a window has to bring or the read is cut: ~3.2 kB/s (25 kbps). Lower than 128 kbps so
+    /// weak cellular / EDGE links still making real progress stay connected instead of thrashing,
+    /// while a truly hung socket still gets cut and resumed from the byte reached.
+    static let stallFloorBytes: Int64 = 32 * 1_024
+    /// How many times one slice's read is cut before it fails as timed out.
     /// The loader's retries then carry on from the byte reached (`serveBytes`).
-    static let maxCuts = 2
+    static let maxCuts = 3
     static let waitOutStallWindow: StallTimer = { try await Task.sleep(for: SegmentedAudioSource.stallWindow) }
 
     /// Whether `stream` is a playlist rather than one file.

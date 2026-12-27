@@ -90,11 +90,22 @@ final class AutomixTransitionPlanner: TransitionPlanning {
         }
         let current = analyzer.analysis(for: outgoing.videoId)
         let next = analyzer.analysis(for: incoming.videoId)
+        let currentInfo = Self.info(outgoing, durationSeconds: context.duration)
+        let nextInfo = Self.info(incoming, durationSeconds: incomingDuration ?? 0)
+        let pairText = "\(TransitionPlanner.itemText(currentInfo)) \(TransitionPlanner.itemText(nextInfo))"
         let plan: TransitionPlan
-        if usesV112MixPlanner {
-            let sameAlbum = (!(outgoing.albumId ?? "").isEmpty && outgoing.albumId == incoming.albumId)
-                || (!(outgoing.albumName ?? "").isEmpty
-                    && (outgoing.albumName ?? "").caseInsensitiveCompare(incoming.albumName ?? "") == .orderedSame)
+        if TransitionPlanner.blockedText.firstMatch(in: pairText, range: NSRange(pairText.startIndex..., in: pairText)) != nil {
+            plan = TransitionPlanner.blocked("blocked-speech-or-live")
+        } else if usesV112MixPlanner {
+            let outAlbumId = outgoing.albumId ?? ""
+            let outAlbumName = outgoing.albumName ?? ""
+            let inAlbumName = incoming.albumName ?? ""
+            let artistsMatch = !outgoing.artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && outgoing.artist.caseInsensitiveCompare(incoming.artist) == .orderedSame
+            let sameAlbum = (!outAlbumId.isEmpty && outAlbumId == incoming.albumId)
+                || (!outAlbumName.isEmpty
+                    && outAlbumName.caseInsensitiveCompare(inAlbumName) == .orderedSame
+                    && artistsMatch)
             let mixPlan = MixPlanner.plan(MixPlanInput(
                 out: current,
                 into: next,
@@ -111,8 +122,8 @@ final class AutomixTransitionPlanner: TransitionPlanning {
             plan = TransitionPlanner.plan(
                 analysis: current,
                 nextAnalysis: next,
-                currentTrack: Self.info(outgoing, durationSeconds: context.duration),
-                nextTrack: Self.info(incoming, durationSeconds: incomingDuration ?? 0),
+                currentTrack: currentInfo,
+                nextTrack: nextInfo,
                 currentTime: context.position,
                 duration: context.duration,
                 fadeSeconds: context.fallbackOverlap,

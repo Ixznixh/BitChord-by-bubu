@@ -374,7 +374,7 @@ final class AppModel {
         automixStopped = stopped
         automixBudget = budget
         let search = InnerTubeSongSearch(repository: repository)
-        automix = AutomixTransitionPlanner(isStopped: { stopped.value }, usesV112MixPlanner: true) {
+        automix = AutomixTransitionPlanner(isStopped: { stopped.value }, usesV112MixPlanner: false) {
             TrackAnalyzer(
                 renditions: renditions,
                 store: AutomixAnalysisStore(),
@@ -465,6 +465,8 @@ final class AppModel {
         var configuration = StreamResolver.Configuration()
         configuration.catalog = streamCatalog
         configuration.hedgeDelay = 1.5
+        // Slightly more headroom than the 6s default so slow 1-bar cellular probes still pass.
+        configuration.probeTimeout = 8
         configuration.networkKey = {
             network.map { $0.status.interface?.rawValue ?? "offline" }
         }
@@ -788,11 +790,9 @@ final class AppModel {
                 token = UIApplication.shared.beginBackgroundTask(withName: "offline-backup") {
                     MainActor.assumeIsolated { endTask() }
                 }
-                if token != .invalid {
-                    Task { @MainActor in
-                        await offlineBackup.flush()
-                        endTask()
-                    }
+                Task { @MainActor in
+                    await offlineBackup.flush()
+                    endTask()
                 }
             }
             didEnterBackground()

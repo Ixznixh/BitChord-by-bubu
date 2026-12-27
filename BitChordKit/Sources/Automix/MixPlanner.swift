@@ -343,7 +343,10 @@ public enum MixPlanner {
 
         if decision.style.onGrid, let outGrid {
             let style = decision.style
-            var cap = min(style.bars ?? 8, input.maxBars, barsAvailable)
+            let inFactor = max(style.beatMatched ? rate : (1.0 - style.inStartsAt), 0.01)
+            let inAvailable = inDur > 0 ? max(0.0, inDur - inStart) : Double.infinity
+            let inBarCap = inAvailable.isFinite ? Int(floor(inAvailable / max(outGrid.barSec * inFactor, 0.001))) : input.maxBars
+            var cap = min(style.bars ?? 8, input.maxBars, barsAvailable, inBarCap)
             if style.beatMatched {
                 cap = min(cap, effectiveBlendBars(cap, fromConfidence: outGrid.confidence, toConfidence: inGrid?.confidence ?? 0))
             }
@@ -360,10 +363,11 @@ public enum MixPlanner {
                     exits.append(candidate)
                 }
             }
-            if exits.isEmpty {
+            if exits.isEmpty, bars > 0 {
                 let x = outGrid.downbeatAtOrAfter(earliest)
                 let room = audibleEnd - endGuardSec - x
-                bars = barSteps.first(where: { $0 <= min(bars, Int(floor(room / outGrid.barSec))) }) ?? 0
+                let roomCap = min(bars, Int(floor(room / outGrid.barSec)), inBarCap)
+                bars = barSteps.first(where: { $0 <= roomCap }) ?? 0
                 blendIn = Double(bars) * outGrid.barSec
                 exits = bars > 0 ? [x] : []
             }
@@ -449,11 +453,14 @@ public enum MixPlanner {
                 substitute: "no-grid \(decision.style.id.rawValue) → crossfade"
             )
         }
-        let durationSec = max(0.5, min(style.seconds ?? 8.0, fadeCap, runwaySec))
+        let inFactor = max(1.0 - style.inStartsAt, 0.01)
+        let inCap = inDur > 0 ? max(0.0, inDur - inStart) / inFactor : Double.infinity
+        let desired = max(0.5, min(style.seconds ?? 8.0, fadeCap, runwaySec))
+        let durationSec = inCap > 0 ? min(desired, inCap) : 0.0
         return MixPlan(
             style: style, decision: decision, facts: facts,
             mixOutSec: max(earliest, audibleEnd - endGuardSec - durationSec),
-            mixInSec: clampMixIn(inStart, into: into, blendInputSec: durationSec, durationSec: inDur),
+            mixInSec: clampMixIn(inStart, into: into, blendInputSec: durationSec * (1.0 - style.inStartsAt), durationSec: inDur),
             inStartDelaySec: style.inStartsAt * durationSec,
             durationSec: durationSec, rate: 1,
             bars: nil, beatSec: nil, bassSwapAt: style.bassSwapAt, outBpm: outBpm, inBpm: inBpm

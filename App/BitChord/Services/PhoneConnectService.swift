@@ -61,57 +61,86 @@ final class PhoneConnectService {
         savedPeers = defaults.dictionary(forKey: Self.peerNamesKey) as? [String: String] ?? [:]
     }
 
+    private static func makeListenerParameters() -> NWParameters {
+        let options = NWProtocolWebSocket.Options()
+        options.autoReplyPing = true
+        options.maximumMessageSize = ConnectCrypto.maximumFrameBytes
+        let parameters = NWParameters(tls: nil, tcp: NWProtocolTCP.Options())
+        parameters.defaultProtocolStack.applicationProtocols.insert(options, at: 0)
+        parameters.includePeerToPeer = false
+        return parameters
+    }
+
     func start() {
         guard !enabled else { return }
-        do {
-            let options = NWProtocolWebSocket.Options()
-            options.autoReplyPing = true
-            options.maximumMessageSize = ConnectCrypto.maximumFrameBytes
-            let parameters = NWParameters(tls: nil, tcp: NWProtocolTCP.Options())
-            parameters.defaultProtocolStack.applicationProtocols.insert(options, at: 0)
-            parameters.includePeerToPeer = false
-            let listener: NWListener
-            if let preferred = try? NWListener(using: parameters, on: 47231) {
-                listener = preferred
-            } else {
-                listener = try NWListener(using: parameters, on: .any)
+        enabled = true
+        status = "Starting"
+        if !startListener(on: 47231, isPreferred: true) {
+            if !startListener(on: .any, isPreferred: false) {
+                enabled = false
+                status = "Could not start local connection"
             }
-            let name = "BitChord " + String(deviceID.prefix(8))
-            let strings = ["id=" + deviceID, "v=1", "platform=ios"]
-            var txt = Data()
-            for entry in strings {
-                let data = Data(entry.utf8)
-                txt.append(UInt8(data.count))
-                txt.append(data)
-            }
-            listener.service = NWListener.Service(name: String(name), type: Self.serviceType, domain: nil, txtRecord: txt)
-            self.listener = listener
-            enabled = true
-            status = "Starting"
-            listener.stateUpdateHandler = { [weak self, weak listener] state in
-                Task { @MainActor in
-                    guard let self, let listener, self.listener === listener else { return }
-                    switch state {
-                    case .ready: self.status = "Available on local network"
-                    case .waiting: self.status = "Waiting for network"
-                    case .failed:
+        }
+    }
+
+    private func startListener(on port: NWEndpoint.Port, isPreferred: Bool) -> Bool {
+        guard let listener = try? NWListener(using: Self.makeListenerParameters(), on: port) else { return false }
+        let name = "BitChord " + String(deviceID.prefix(8))
+        let strings = ["id=" + deviceID, "v=1", "platform=ios"]
+        var txt = Data()
+        for entry in strings {
+            let data = Data(entry.utf8)
+            txt.append(UInt8(data.count))
+            txt.append(data)
+        }
+        listener.service = NWListener.Service(name: String(name), type: Self.serviceType, domain: nil, txtRecord: txt)
+        self.listener = listener
+        listener.stateUpdateHandler = { [weak self, weak listener] state in
+            Task { @MainActor in
+                guard let self, let listener, self.listener === listener else { return }
+                switch state {
+                case .ready:
+                    self.status = "Available on local network"
+                case .waiting(let error):
+                    if isPreferred && Self.isPortConflict(error) {
+                        self.retryWithAnyPort(replacing: listener)
+                    } else {
+                        self.status = "Waiting for network"
+                    }
+                case .failed(let error):
+                    if isPreferred && Self.isPortConflict(error) {
+                        self.retryWithAnyPort(replacing: listener)
+                    } else {
                         self.stop()
                         self.status = "Local network listener unavailable"
-                    default: break
                     }
+                default: break
                 }
             }
-            listener.newConnectionHandler = { [weak self, weak listener] connection in
-                Task { @MainActor in
-                    guard let self, let listener else { connection.cancel(); return }
-                    self.accept(connection, from: listener)
-                }
-            }
-            listener.start(queue: .main)
-        } catch {
-            enabled = false
-            status = "Could not start local connection"
         }
+        listener.newConnectionHandler = { [weak self, weak listener] connection in
+            Task { @MainActor in
+                guard let self, let listener else { connection.cancel(); return }
+                self.accept(connection, from: listener)
+            }
+        }
+        listener.start(queue: .main)
+        return true
+    }
+
+    private func retryWithAnyPort(replacing preferred: NWListener) {
+        preferred.cancel()
+        listener = nil
+        status = "Starting"
+        if !startListener(on: .any, isPreferred: false) {
+            stop()
+            status = "Local network listener unavailable"
+        }
+    }
+
+    private static func isPortConflict(_ error: NWError) -> Bool {
+        if case .posix(.EADDRINUSE) = error { return true }
+        return false
     }
 
     func stop() {

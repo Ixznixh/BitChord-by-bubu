@@ -96,7 +96,7 @@ public final class AudioStreamCache: Sendable {
             prefetchDelay: Duration = .seconds(2),
             retryDelay: Duration = .seconds(5),
             queueWarmUpStagger: Duration = .milliseconds(500),
-            networkRetryDelays: [Duration] = [.milliseconds(500), .seconds(1), .seconds(2)],
+            networkRetryDelays: [Duration] = [.milliseconds(500), .seconds(1), .seconds(2), .seconds(4)],
             availableCapacity: @escaping @Sendable (URL) -> Int64? = { AudioStreamCache.availableCapacity(at: $0) },
             clock: @escaping @Sendable () -> Date = { Date() }
         ) {

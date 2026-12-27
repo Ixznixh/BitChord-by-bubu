@@ -271,6 +271,7 @@ final class StreamResolverTests: XCTestCase {
         }
         let startedStale = DispatchSemaphore(value: 0)
         let releaseStale = DispatchSemaphore(value: 0)
+        defer { releaseStale.signal() }
         let staleVideo = video
         let server = StreamStubServer { request in
             let url = request.url
@@ -283,7 +284,7 @@ final class StreamResolverTests: XCTestCase {
                     // Capture the offline answer before waiting so reconnect cannot change it.
                     let offline = StreamStubResponse(error: URLError(.notConnectedToInternet))
                     startedStale.signal()
-                    _ = releaseStale.wait(timeout: .now() + 5)
+                    XCTAssertEqual(releaseStale.wait(timeout: .now() + 5), .success, "stale offline walk should wait until released")
                     return offline
                 }
                 return .json(StreamFixture.data("player_visionos_ok.json"))

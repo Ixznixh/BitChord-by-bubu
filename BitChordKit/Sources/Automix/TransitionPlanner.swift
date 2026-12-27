@@ -311,14 +311,14 @@ public enum TransitionPlanner {
     ]
 
     /// Anything matching this is spoken or already a performance; mixing it is never wanted.
-    static let blockedText = try! NSRegularExpression(
+    public static let blockedText = try! NSRegularExpression(
         pattern: #"\b(podcast|episode|audiobook|live|concert|performance)\b"#,
         options: [.caseInsensitive]
     )
 
     // MARK: - Small helpers
 
-    private static func blocked(_ reason: String, transitionStart: Double = 0, transitionEnd: Double = 0) -> TransitionPlan {
+    public static func blocked(_ reason: String, transitionStart: Double = 0, transitionEnd: Double = 0) -> TransitionPlan {
         TransitionPlan(blocked: true, reason: reason, transitionStart: transitionStart, transitionEnd: transitionEnd)
     }
 
@@ -327,7 +327,7 @@ public enum TransitionPlanner {
         return Double(track.durationMs) / 1000
     }
 
-    private static func itemText(_ track: TransitionTrackInfo?) -> String {
+    public static func itemText(_ track: TransitionTrackInfo?) -> String {
         guard let track else { return "" }
         return [track.title, track.artist, track.album]
             .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }

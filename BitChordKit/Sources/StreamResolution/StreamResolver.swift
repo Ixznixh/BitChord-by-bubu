@@ -440,7 +440,7 @@ public actor StreamResolver {
                 if verdict == .refused { await extractor.noteProbe(profileId: found.profileId, ok: false) }
                 skip.insert(found.profileId)
             case .exhausted(let permanent, _, let detail, let unavailable, let offline):
-                if offline, routeGen == routeGeneration {
+                if offline, generation == sessionGeneration, routeGen == routeGeneration {
                     offlineUntil = now().addingTimeInterval(Self.offlineCooldown)
                 }
                 if let warmingUp, let stream = await waitOut(warmingUp, videoId: videoId, started: started) {
