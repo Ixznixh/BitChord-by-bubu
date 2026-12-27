@@ -386,9 +386,21 @@ final class DiscordPresenceObserver: PlaybackEventObserver {
         publishedAt = isPlaying ? Date() : nil
         let rate = Double(speed())
         publishedSpeed = rate
-        Task {
+        let token = clientToken
+        Task { [weak self] in
             if isPlaying {
                 await client.updateSong(song, currentPositionMs: positionMs, durationMs: durationMs, playbackSpeed: rate, options: options)
+                if await client.isTokenRejected() {
+                    await client.close()
+                    await MainActor.run {
+                        guard let self, let token, self.settings.discordToken == token else { return }
+                        self.settings.discordToken = ""
+                        self.client = nil
+                        self.clientToken = nil
+                        self.publishedKey = nil
+                        self.publishedLine = nil
+                    }
+                }
             } else {
                 await client.clear()
             }

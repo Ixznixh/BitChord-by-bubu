@@ -54,6 +54,34 @@ extension Array where Element == LyricLine {
         }
         return out
     }
+
+    /// Drops an instrumental break that follows another break, which would only repeat it.
+    func withoutDoubledGaps() -> [LyricLine] {
+        var out = [LyricLine]()
+        out.reserveCapacity(count)
+        for line in self {
+            if line.isGap, out.last?.isGap == true { continue }
+            out.append(line)
+        }
+        return out
+    }
+}
+
+/// The music notes a source writes in place of words over an instrumental stretch.
+private let instrumentalMarks: Set<UInt32> = [0x266A, 0x266B, 0x266C, 0x2669, 0x1F3B5, 0x1F3B6]
+
+/// True for a line that is only music notes (like YouTube Music's `"♪"`), read as a break.
+func isInstrumentalMark(_ text: String) -> Bool {
+    var any = false
+    for scalar in text.unicodeScalars {
+        let value = scalar.value
+        if instrumentalMarks.contains(value) {
+            any = true
+        } else if !scalar.properties.isWhitespace && value != 0xFE0F && value != 0xFE0E {
+            return false
+        }
+    }
+    return any
 }
 
 /// Shorter instrumental breaks aren't worth interrupting the line for.

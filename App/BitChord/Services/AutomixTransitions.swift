@@ -47,13 +47,20 @@ final class AutomixTransitionPlanner: TransitionPlanning {
     @ObservationIgnored private var analyzerStorage: AutomixAnalysisProviding?
     /// True while nothing should be measured (a Listen Together party, Automix off).
     @ObservationIgnored private let isStopped: @MainActor () -> Bool
+    /// Uses the Android v1.12 / desktop-parity 10-style `MixPlanner` (wired on in `AppModel`).
+    @ObservationIgnored private let usesV112MixPlanner: Bool
 
     /// The pair the engine last asked about, published only when it changes.
     private(set) var pairStatus: AutomixPairStatus?
     @ObservationIgnored private var lastVerdict = ""
 
-    init(isStopped: @escaping @MainActor () -> Bool = { false }, analyzer: @escaping @MainActor () -> AutomixAnalysisProviding) {
+    init(
+        isStopped: @escaping @MainActor () -> Bool = { false },
+        usesV112MixPlanner: Bool = false,
+        analyzer: @escaping @MainActor () -> AutomixAnalysisProviding
+    ) {
         self.isStopped = isStopped
+        self.usesV112MixPlanner = usesV112MixPlanner
         makeAnalyzer = analyzer
     }
 
@@ -83,16 +90,35 @@ final class AutomixTransitionPlanner: TransitionPlanning {
         }
         let current = analyzer.analysis(for: outgoing.videoId)
         let next = analyzer.analysis(for: incoming.videoId)
-        let plan = TransitionPlanner.plan(
-            analysis: current,
-            nextAnalysis: next,
-            currentTrack: Self.info(outgoing, durationSeconds: context.duration),
-            nextTrack: Self.info(incoming, durationSeconds: incomingDuration ?? 0),
-            currentTime: context.position,
-            duration: context.duration,
-            fadeSeconds: context.fallbackOverlap,
-            mode: .smart
-        )
+        let plan: TransitionPlan
+        if usesV112MixPlanner {
+            let sameAlbum = (!(outgoing.albumId ?? "").isEmpty && outgoing.albumId == incoming.albumId)
+                || (!(outgoing.albumName ?? "").isEmpty
+                    && (outgoing.albumName ?? "").caseInsensitiveCompare(incoming.albumName ?? "") == .orderedSame)
+            let mixPlan = MixPlanner.plan(MixPlanInput(
+                out: current,
+                into: next,
+                outId: outgoing.videoId,
+                inId: incoming.videoId,
+                outDurationSec: context.duration,
+                inDurationSec: incomingDuration ?? 0,
+                earliestOutSec: context.position,
+                maxBars: 16,
+                seamReason: sameAlbum ? "same album" : nil
+            ))
+            plan = MixPlanner.toTransitionPlan(mixPlan)
+        } else {
+            plan = TransitionPlanner.plan(
+                analysis: current,
+                nextAnalysis: next,
+                currentTrack: Self.info(outgoing, durationSeconds: context.duration),
+                nextTrack: Self.info(incoming, durationSeconds: incomingDuration ?? 0),
+                currentTime: context.position,
+                duration: context.duration,
+                fadeSeconds: context.fallbackOverlap,
+                mode: .smart
+            )
+        }
         let currentState = analyzer.state(of: outgoing.videoId)
         let nextState = analyzer.state(of: incoming.videoId)
         publish(AutomixPairStatus(

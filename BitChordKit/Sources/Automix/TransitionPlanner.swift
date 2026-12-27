@@ -122,6 +122,12 @@ public struct TransitionPlan: Sendable, Equatable {
     public var incomingBPM: Double
     /// Why the policy landed where it did, when it declined to be more ambitious.
     public var policyReasons: [String]
+    /// v1.12 desktop-parity fields: beat length, echo delay, style id/name, and incoming delay fraction.
+    public var beatSeconds: Double
+    public var echoSeconds: Double
+    public var mixStyle: String
+    public var mixStyleName: String
+    public var inStartFraction: Double
 
     public init(
         shouldStart: Bool = false,
@@ -147,7 +153,12 @@ public struct TransitionPlan: Sendable, Equatable {
         vocalOverlap: Double = 0,
         outgoingBPM: Double = 0,
         incomingBPM: Double = 0,
-        policyReasons: [String] = []
+        policyReasons: [String] = [],
+        beatSeconds: Double = 0,
+        echoSeconds: Double = 0,
+        mixStyle: String = "",
+        mixStyleName: String = "",
+        inStartFraction: Double = 0
     ) {
         self.shouldStart = shouldStart
         self.markerVisible = markerVisible
@@ -173,6 +184,11 @@ public struct TransitionPlan: Sendable, Equatable {
         self.outgoingBPM = outgoingBPM
         self.incomingBPM = incomingBPM
         self.policyReasons = policyReasons
+        self.beatSeconds = beatSeconds
+        self.echoSeconds = echoSeconds
+        self.mixStyle = mixStyle
+        self.mixStyleName = mixStyleName
+        self.inStartFraction = inStartFraction
     }
 
     /// Convenience for an engine that schedules in milliseconds.

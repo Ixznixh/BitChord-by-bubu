@@ -79,6 +79,12 @@ public struct TrackAnalysis: Sendable, Equatable {
     public var vocalActivityMask: [Double]
     /// Whole-track vocal likelihood, distinct from the per-sample ``vocalActivityMask``.
     public var vocalProbability: Double
+    /// Beat This!'s beat grid over the opening (mixed in on) and last minute (mixed out on).
+    public var headBeats: BeatSide?
+    public var tailBeats: BeatSide?
+    /// Open-unmix vocal mask windows and 10 Hz RMS level windows (Android v1.12 / desktop parity).
+    public var vocalWindows: [CurveWindow]
+    public var levelWindows: [CurveWindow]
 
     public init(
         status: String = "",
@@ -104,7 +110,11 @@ public struct TrackAnalysis: Sendable, Equatable {
         energyCurve: [EnergySample] = [],
         lowEnergyCurve: [EnergySample] = [],
         vocalActivityMask: [Double] = [],
-        vocalProbability: Double = 0
+        vocalProbability: Double = 0,
+        headBeats: BeatSide? = nil,
+        tailBeats: BeatSide? = nil,
+        vocalWindows: [CurveWindow] = [],
+        levelWindows: [CurveWindow] = []
     ) {
         self.status = status
         self.trackId = trackId
@@ -130,6 +140,10 @@ public struct TrackAnalysis: Sendable, Equatable {
         self.lowEnergyCurve = lowEnergyCurve
         self.vocalActivityMask = vocalActivityMask
         self.vocalProbability = vocalProbability
+        self.headBeats = headBeats
+        self.tailBeats = tailBeats
+        self.vocalWindows = vocalWindows
+        self.levelWindows = levelWindows
     }
 
     /// Whether this analysis actually describes a track, as opposed to standing in for one that
@@ -273,4 +287,45 @@ public enum AutomixAnalysisState: String, Sendable, Equatable, CaseIterable {
         if analysis.status == TrackAnalysis.statusReady { return .failed }
         return .waiting
     }
+}
+
+/// Model beats over one stretch of a track (opening or closing), in track seconds.
+public struct BeatSide: Sendable, Equatable {
+    public var beats: [Double]
+    public var downbeats: [Double]
+    public var bpm: Double
+    public var confidence: Double
+
+    public init(beats: [Double], downbeats: [Double], bpm: Double, confidence: Double) {
+        self.beats = beats
+        self.downbeats = downbeats
+        self.bpm = bpm
+        self.confidence = confidence
+    }
+}
+
+/// One vocal-mask or 10 Hz RMS level curve window (Android v1.12 / desktop parity).
+public struct CurveWindow: Sendable, Equatable {
+    public var startTime: Double
+    public var frameRate: Double
+    public var values: [Float]
+
+    public var endTime: Double { startTime + Double(values.count) / frameRate }
+
+    public init(startTime: Double, frameRate: Double, values: [Float]) {
+        self.startTime = startTime
+        self.frameRate = frameRate
+        self.values = values
+    }
+}
+
+public let automixVocalActiveThreshold = 0.25
+public let automixLevelFrameRate = 10.0
+
+public func automixLevelFromRms(_ rms: Double) -> Double {
+    rms <= 1e-3 ? 0 : min(max((20 * log10(rms) + 60) / 60, 0), 1)
+}
+
+public func automixRmsFromLevel(_ level: Double) -> Double {
+    level <= 0 ? 0 : pow(10.0, (level * 60 - 60) / 20)
 }

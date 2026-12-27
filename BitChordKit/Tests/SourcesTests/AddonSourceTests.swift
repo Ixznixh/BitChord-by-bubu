@@ -750,6 +750,18 @@ final class AddonSourceTests: XCTestCase {
         XCTAssertEqual(again.message, "Test Addon is already added")
         XCTAssertEqual(registry.configs.filter { $0.kind == .addon }.count, 1)
     }
+
+    func testLongRateLimitCooldownFailsFastInsteadOfStalling() async {
+        server.route("/manifest.json", .init(status: 429, headers: ["Retry-After": "60"], body: ""))
+        let client = AddonClient(baseUrl: FakeAddonServer.base, session: server.session, atmosWanted: { false })
+        let started = Date()
+        let result = await client.manifest()
+        let elapsed = Date().timeIntervalSince(started)
+        guard case .failure(AddonError.unavailable) = result else {
+            return XCTFail("expected unavailable on long 429 cooldown, got \(result)")
+        }
+        XCTAssertLessThan(elapsed, 3.0, "a 60s Retry-After must fail fast rather than stalling playback")
+    }
 }
 
 /// `XCTUnwrap` for an optional produced by an `await`.

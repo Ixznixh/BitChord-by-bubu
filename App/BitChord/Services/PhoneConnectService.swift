@@ -70,7 +70,12 @@ final class PhoneConnectService {
             let parameters = NWParameters(tls: nil, tcp: NWProtocolTCP.Options())
             parameters.defaultProtocolStack.applicationProtocols.insert(options, at: 0)
             parameters.includePeerToPeer = false
-            let listener = try NWListener(using: parameters, on: 47231)
+            let listener: NWListener
+            if let preferred = try? NWListener(using: parameters, on: 47231) {
+                listener = preferred
+            } else {
+                listener = try NWListener(using: parameters, on: .any)
+            }
             let name = "BitChord " + String(deviceID.prefix(8))
             let strings = ["id=" + deviceID, "v=1", "platform=ios"]
             var txt = Data()

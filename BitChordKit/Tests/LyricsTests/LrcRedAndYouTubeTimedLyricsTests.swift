@@ -59,6 +59,30 @@ final class LrcRedAndYouTubeTimedLyricsTests: XCTestCase {
         XCTAssertEqual(lines?.last?.timeMs, 4_000)
     }
 
+    func testMusicNoteOnlyLinesBecomeInstrumentalGapsWithoutDoubling() {
+        XCTAssertTrue(isInstrumentalMark("♪"))
+        XCTAssertTrue(isInstrumentalMark(" ♫ 🎶 "))
+        XCTAssertFalse(isInstrumentalMark("♪ La la la"))
+
+        let json = """
+        {"timedLyricsData":[
+          {"lyricLine":"♪","cueRange":{"startTimeMilliseconds":"0","endTimeMilliseconds":"1500"}},
+          {"lyricLine":"♫","cueRange":{"startTimeMilliseconds":"1500","endTimeMilliseconds":"3000"}},
+          {"lyricLine":"Hello world","cueRange":{"startTimeMilliseconds":"3000","endTimeMilliseconds":"5000"}}
+        ]}
+        """
+        let timed = YouTubeMusicLyricsProvider.timedLines(inBrowse: LyricsJSON.parse(json))
+        XCTAssertEqual(timed?.count, 2)
+        XCTAssertTrue(timed?.first?.isGap == true)
+        XCTAssertEqual(timed?.last?.text, "Hello world")
+
+        let plainJSON = """
+        {"musicDescriptionShelfRenderer":{"description":{"runs":[{"text":"♪\\nVerse one\\n♪\\n♫\\nVerse two\\n♪"}]}}}
+        """
+        let plain = YouTubeMusicLyricsProvider.lines(inBrowse: LyricsJSON.parse(plainJSON))
+        XCTAssertEqual(plain?.map(\.text), ["Verse one", "", "Verse two"])
+    }
+
     func testYouTubeMusicProviderFallsBackFromTimedMobileToPlainWeb() async {
         struct StubClient: LyricsInnerTubeClient {
             let mobileData: Data

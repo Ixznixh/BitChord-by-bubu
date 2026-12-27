@@ -22,6 +22,16 @@ struct HomeScreen: View {
     @State private var feed = HomeFeedModel()
     @AppStorage("ios_home_shelf_layout_v1") private var layoutData = Data()
     @State private var customizing = false
+    @State private var snowfall = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var holidayActive: Bool {
+        let cal = Calendar(identifier: .gregorian)
+        let comps = cal.dateComponents([.month, .day], from: Date())
+        let m = comps.month ?? 0
+        let d = comps.day ?? 0
+        return m == 12 || (m == 1 && d <= 6)
+    }
 
     private var layout: HomeShelfLayout { HomeShelfLayout.decode(layoutData) }
 
@@ -84,6 +94,13 @@ struct HomeScreen: View {
         }
         .sheet(isPresented: $customizing) {
             HomeCustomizationSheet(shelves: feed.state.value ?? [], layout: layoutBinding)
+        }
+        .overlay {
+            if snowfall && holidayActive && !reduceMotion {
+                HolidaySnowOverlay()
+                    .allowsHitTesting(false)
+                    .ignoresSafeArea()
+            }
         }
         .navigationTitle(L10n.listenNow)
         .navigationBarTitleDisplayMode(.large)
@@ -153,16 +170,30 @@ struct HomeScreen: View {
 
     private func shelfList(_ shelves: [HomeShelf], width: CGFloat) -> some View {
         LazyVStack(alignment: .leading, spacing: 0) {
-            Button {
-                customizing = true
-            } label: {
-                Label(L10n.customizeHome, systemImage: "slider.horizontal.3")
-                    .font(.subheadline)
+            HStack(spacing: 8) {
+                Button {
+                    customizing = true
+                } label: {
+                    Label(L10n.customizeHome, systemImage: "slider.horizontal.3")
+                        .font(.subheadline)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("home.customize")
+                if holidayActive {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.25)) { snowfall.toggle() }
+                    } label: {
+                        Label("Snow", systemImage: "snowflake")
+                            .font(.subheadline)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(snowfall ? .cyan : .secondary)
+                    .accessibilityAddTraits(snowfall ? .isSelected : [])
+                    .accessibilityIdentifier("home.holidaySnow")
+                }
             }
-            .buttonStyle(.bordered)
             .padding(.horizontal, BrowseMetrics.gutter)
             .padding(.vertical, 8)
-            .accessibilityIdentifier("home.customize")
             if shelves.isEmpty && !feed.loadingMore {
                 BrowseMessage(message: L10n.noResults)
                 if feed.continuation != nil {
@@ -290,6 +321,26 @@ struct SignInBanner: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { onSignIn() }
         .accessibilityIdentifier("home.signInBanner")
+    }
+}
+
+/// Lightweight seasonal snowfall overlay active only through January 6 (matching Android v1.12).
+private struct HolidaySnowOverlay: View {
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+            let t = context.date.timeIntervalSinceReferenceDate
+            Canvas { ctx, size in
+                for i in 0..<28 {
+                    let seed = Double(i) * 1.6180339887
+                    let speed = 18.0 + seed.truncatingRemainder(dividingBy: 1.0) * 26.0
+                    let xBase = (sin(seed * 12.9898) * 43758.5453).truncatingRemainder(dividingBy: 1.0)
+                    let x = abs(xBase) * size.width + sin(t * 0.9 + seed * 3.1) * 12.0
+                    let y = (t * speed + seed * 97.0).truncatingRemainder(dividingBy: max(1, size.height + 20)) - 10
+                    let r = 1.6 + seed.truncatingRemainder(dividingBy: 1.0) * 2.4
+                    ctx.fill(Path(ellipseIn: CGRect(x: x, y: y, width: r * 2, height: r * 2)), with: .color(.white.opacity(0.65)))
+                }
+            }
+        }
     }
 }
 

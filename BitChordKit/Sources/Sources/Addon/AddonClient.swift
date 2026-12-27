@@ -271,6 +271,9 @@ final class AddonClient: @unchecked Sendable {
         var attempt = 0
         while true {
             let wait = quietLock.withLock { quietUntil.timeIntervalSinceNow }
+            if wait > Self.maxCallWait {
+                throw AddonError.unavailable("This addon is rate limiting BitChord")
+            }
             if wait > 0 { try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
 
             var request = URLRequest(url: url)
@@ -295,10 +298,19 @@ final class AddonClient: @unchecked Sendable {
                 throw AddonError.unavailable("HTTP \(status)")
             case 429 where attempt < Self.maxRetries:
                 let header = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After")
-                let delay = Self.retryAfter(header, attempt: attempt)
-                quietLock.withLock { quietUntil = Date().addingTimeInterval(delay) }
+                let delay = Self.cooldownSeconds(header, attempt: attempt)
+                quietLock.withLock {
+                    let next = Date().addingTimeInterval(delay)
+                    if next > quietUntil { quietUntil = next }
+                }
                 attempt += 1
             case 429:
+                let header = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After")
+                let delay = Self.cooldownSeconds(header, attempt: attempt)
+                quietLock.withLock {
+                    let next = Date().addingTimeInterval(delay)
+                    if next > quietUntil { quietUntil = next }
+                }
                 throw AddonError.unavailable("This addon is rate limiting BitChord")
             default:
                 throw AddonError.rejected("HTTP \(status)")
@@ -306,11 +318,18 @@ final class AddonClient: @unchecked Sendable {
         }
     }
 
-    /// Seconds to wait after a 429, from the header when it sent one.
+    /// Seconds to wait after a 429, from the header when it sent one (capped at 8 s for short retries).
     static func retryAfter(_ header: String?, attempt: Int) -> TimeInterval {
         let stated = header.flatMap { Double($0.trimmingCharacters(in: .whitespaces)) }
         let backoff = backoffBase * Double(1 << attempt)
         return min(max(stated ?? backoff, backoffBase), backoffCap)
+    }
+
+    /// Server cooldown honouring longer `Retry-After` values (up to 60 s, matching Android v1.12).
+    private static func cooldownSeconds(_ header: String?, attempt: Int) -> TimeInterval {
+        let stated = header.flatMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+        let backoff = backoffBase * Double(1 << attempt)
+        return min(max(stated ?? backoff, backoffBase), maxCooldown)
     }
 
     // MARK: Lifecycle
@@ -357,6 +376,9 @@ final class AddonClient: @unchecked Sendable {
     private static let maxRetries = 2
     private static let backoffBase: TimeInterval = 0.5
     private static let backoffCap: TimeInterval = 8
+    private static let maxCooldown: TimeInterval = 60
+    /// The longest a single call waits out a 429 cooldown before failing fast to another source.
+    static let maxCallWait: TimeInterval = 8
     /// A ceiling on the whole call: a server dribbling a byte at a time never trips an idle timeout.
     /// The spec asks addons to answer search in under 5 s and streams in under 3.
     static let callTimeout: TimeInterval = 20

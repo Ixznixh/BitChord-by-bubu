@@ -168,15 +168,22 @@ public struct YouTubeMusicLyricsProvider: LyricsProvider {
                   let start = cue["startTimeMilliseconds"]?.primitiveContent.flatMap(Int.init)
             else { continue }
             let end = cue["endTimeMilliseconds"]?.primitiveContent.flatMap(Int.init)
-            lines.append(LyricLine(timeMs: start, text: text, sungUntilMs: end))
+            // A line of just "♪" is the break YouTube Music marks for itself.
+            lines.append(LyricLine(timeMs: start, text: isInstrumentalMark(text) ? "" : text, sungUntilMs: end))
         }
-        return lines.sorted { $0.timeMs < $1.timeMs }.nonEmpty
+        let cleaned = lines.sorted { $0.timeMs < $1.timeMs }.withoutDoubledGaps()
+        return cleaned.contains(where: { !$0.isGap }) ? cleaned : nil
     }
 
     static func lines(inBrowse page: LyricsJSON?) -> [LyricLine]? {
         guard let shelf = page?.objects(named: "musicDescriptionShelfRenderer").first else { return nil }
         let text = (shelf["description"]?.youtubeStrings.joined() ?? "").kTrimmed
-        return text.kLines.map(\.kTrimmed).filter { !$0.isEmpty }.map { LyricLine(timeMs: 0, text: $0) }.nonEmpty
+        var cleaned = text.kLines.map(\.kTrimmed).filter { !$0.isEmpty }
+            .map { LyricLine(timeMs: 0, text: isInstrumentalMark($0) ? "" : $0) }
+            .withoutDoubledGaps()
+        while cleaned.first?.isGap == true { cleaned.removeFirst() }
+        while cleaned.last?.isGap == true { cleaned.removeLast() }
+        return cleaned.nonEmpty
     }
 }
 

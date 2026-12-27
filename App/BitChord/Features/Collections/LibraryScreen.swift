@@ -26,6 +26,7 @@ struct LibraryScreen: View {
         let store = store
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
+                libraryFilterChips
                 ReplayEntry(cards: store.replayCards, holder: store.service.accountName,
                             memberSince: store.replayMemberSince) { _ in
                     // Android opens Replay at the tapped card's chart (the banner: the intro). The
@@ -83,6 +84,45 @@ struct LibraryScreen: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.library")
+    }
+
+    @ViewBuilder
+    private var libraryFilterChips: some View {
+        let shelves: [HomeShelf] = {
+            if !store.service.isSignedIn {
+                return [HomeShelf(title: YTMusicRepository.playlistsShelfTitle,
+                                  items: LibraryShelves.cards(store.devicePlaylists.playlists))]
+            }
+            let accountShelves = store.library.value?.shelves ?? []
+            let wanted = [YTMusicRepository.playlistsShelfTitle, "Albums", "Artists"]
+            return wanted.compactMap { name in
+                accountShelves.first { $0.title.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(name) == .orderedSame }
+                    ?? (name == YTMusicRepository.playlistsShelfTitle ? HomeShelf(title: name, items: []) : nil)
+            }
+        }()
+        if !shelves.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(shelves, id: \.title) { shelf in
+                        Button {
+                            showAll(shelf)
+                        } label: {
+                            Text(localizedLibraryShelfTitle(shelf.title))
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(Color.primary)
+                                .padding(.horizontal, 16)
+                                .frame(height: 34)
+                                .background(Color.secondary.opacity(0.14), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("library.chip.\(shelf.title.lowercased())")
+                    }
+                }
+                .padding(.horizontal, CollectionsMetrics.gutter)
+                .padding(.top, 4)
+                .padding(.bottom, 12)
+            }
+        }
     }
 
     @ViewBuilder
