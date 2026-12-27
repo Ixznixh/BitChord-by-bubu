@@ -176,8 +176,9 @@ public final class ReplayArtistFacts: ReplayArtistFactsReading, @unchecked Senda
     /// opened for months, sharing the app's HTTP client and session with playback. Saves once at
     /// the end rather than per answer — the cache holds every artist ever played, so rewriting it
     /// per lookup meant a few hundred kilobytes per artist during a backfill.
-    public func resolvePending() async {
+    public func resolvePending(shouldContinue: (@Sendable () async -> Bool)? = nil) async {
         while true {
+            if let shouldContinue, !(await shouldContinue()) { break }
             let name: String? = lock.withLock {
                 guard !pending.isEmpty else { return nil }
                 return pending.removeFirst()

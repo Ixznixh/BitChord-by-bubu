@@ -151,6 +151,16 @@ final class ClientCatalogWalkTests: XCTestCase {
         guard case .exhausted(nil, _, _, _, _) = outcome else { return XCTFail("\(outcome)") }
     }
 
+    func testOfflineExitSuppressesRemovedVerdict() async {
+        let youtube = FakeYouTube()
+        youtube.answer("VISIONOS", fixture: "player_visionos_unavailable.json")
+        youtube.answer("ANDROID_VR", StreamStubResponse(error: URLError(.notConnectedToInternet)))
+        let outcome = await youtube.extractor(catalog: [.visionOS, .androidVR]).extract(videoId: video, selection: .playback(maxKbps: .max), skip: [])
+        guard case .exhausted(let permanent, _, _, _, let offline) = outcome else { return XCTFail("\(outcome)") }
+        XCTAssertNil(permanent, "incomplete offline walk must not record a permanent removed verdict")
+        XCTAssertTrue(offline)
+    }
+
     /// Once per walk: a burned visitor id is replaced and the same client asked again.
     func testBotCheckRefreshesTheVisitorIdOnceAndRetries() async throws {
         let youtube = FakeYouTube()

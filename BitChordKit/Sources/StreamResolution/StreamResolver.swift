@@ -79,6 +79,7 @@ public actor StreamResolver {
     /// One walk per videoId + Dolby preference at a time.
     private var inFlight: [ResolveKey: SharedWalk<ResolvedYouTubeStream>] = [:]
     private var sessionGeneration = 0
+    private var routeGeneration = 0
     private var lastNetworkKey: String?
     private var lastOnlineRoute: String?
     private var offlineUntil: Date?
@@ -157,6 +158,7 @@ public actor StreamResolver {
         if route != lastNetworkKey {
             lastNetworkKey = route
             if let route, route != "offline" {
+                routeGeneration += 1
                 offlineUntil = nil
                 let switchedOnline = lastOnlineRoute != nil && lastOnlineRoute != route
                 lastOnlineRoute = route
@@ -334,13 +336,16 @@ public actor StreamResolver {
         let walk = SharedWalk<ResolvedYouTubeStream>()
         inFlight[key] = walk
         let generation = sessionGeneration
+        let routeGen = routeGeneration
         // Unstructured, so a caller giving up cancels only its own wait, never the walk another
         // caller may still be waiting on. Unregistered by the walk's own completion rather than
         // by an awaiter, which is the difference between coalescing and only appearing to.
         Task {
             let result: Result<ResolvedYouTubeStream, Error>
             do {
-                let stream = try await self.resolveUncached(key.videoId, preferDolby: key.preferDolby, generation: generation)
+                let stream = try await self.resolveUncached(
+                    key.videoId, preferDolby: key.preferDolby, generation: generation, routeGeneration: routeGen
+                )
                 // Only cache when the session/preference generation still matches; still return
                 // the resolved stream to callers already awaiting this walk instead of failing
                 // them with CancellationError.
@@ -368,19 +373,19 @@ public actor StreamResolver {
     static let embeddedWarmUpRetries = 5
     static let embeddedWarmUpInterval: TimeInterval = 1.5
 
-    private func resolveUncached(_ videoId: String, preferDolby: Bool, generation: Int) async throws -> ResolvedYouTubeStream {
+    private func resolveUncached(_ videoId: String, preferDolby: Bool, generation: Int, routeGeneration routeGen: Int) async throws -> ResolvedYouTubeStream {
         do {
-            return try await resolveWithPreference(videoId, preferDolby: preferDolby, generation: generation)
+            return try await resolveWithPreference(videoId, preferDolby: preferDolby, generation: generation, routeGeneration: routeGen)
         } catch StreamResolutionError.noPlayableStream where preferDolby {
             if let until = offlineUntil, now() < until {
                 throw StreamResolutionError.noPlayableStream(detail: "offline (cooling down)")
             }
             streamLog.warning("Dolby/multichannel walk failed for \(videoId, privacy: .public); retrying with stereo AAC")
-            return try await resolveWithPreference(videoId, preferDolby: false, generation: generation)
+            return try await resolveWithPreference(videoId, preferDolby: false, generation: generation, routeGeneration: routeGen)
         }
     }
 
-    private func resolveWithPreference(_ videoId: String, preferDolby: Bool, generation: Int) async throws -> ResolvedYouTubeStream {
+    private func resolveWithPreference(_ videoId: String, preferDolby: Bool, generation: Int, routeGeneration routeGen: Int) async throws -> ResolvedYouTubeStream {
         let started = now()
         let selection = StreamSelection.playback(
             maxKbps: configuration.playbackCeilingKbps(),
@@ -432,8 +437,13 @@ public actor StreamResolver {
                 if verdict == .refused { await extractor.noteProbe(profileId: found.profileId, ok: false) }
                 skip.insert(found.profileId)
             case .exhausted(let permanent, _, let detail, let unavailable, let offline):
-                if offline { offlineUntil = now().addingTimeInterval(Self.offlineCooldown) }
-                if let warmingUp, let stream = await waitOut(warmingUp, videoId: videoId, started: started) { return stream }
+                if offline, routeGen == routeGeneration {
+                    offlineUntil = now().addingTimeInterval(Self.offlineCooldown)
+                }
+                if let warmingUp, let stream = await waitOut(warmingUp, videoId: videoId, started: started) {
+                    offlineUntil = nil
+                    return stream
+                }
                 // A track's own reason (an age gate, a private video) says nothing about the network.
                 if unavailable, permanent == nil || permanent == .geoBlocked || permanent == .removed {
                     await networkBlock.recordRefusal(videoId: videoId)

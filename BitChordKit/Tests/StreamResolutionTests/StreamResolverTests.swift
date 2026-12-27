@@ -252,10 +252,42 @@ final class StreamResolverTests: XCTestCase {
         }
         let visionCallsBefore = youtube.playerRequests("VISIONOS").count
         route.set("offline")
+        let cachedWhileOffline = try await resolver.resolve("aaaaaaaaaa1")
+        XCTAssertEqual(cachedWhileOffline.profileId, "android_vr")
         route.set("cellular")
         let afterFlap = try await resolver.resolve("aaaaaaaaaa4")
         XCTAssertEqual(afterFlap.profileId, "android_vr")
         XCTAssertEqual(youtube.playerRequests("VISIONOS").count, visionCallsBefore, "offline flap must not unbench VISIONOS")
+    }
+
+    func testPreReconnectOfflineWalkDoesNotRestoreCooldown() async throws {
+        final class RouteBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: String?
+            init(_ value: String?) { self.value = value }
+            func get() -> String? { lock.withLock { value } }
+            func set(_ next: String?) { lock.withLock { value = next } }
+        }
+        let youtube = FakeYouTube()
+        youtube.delayPlayerAnswers(0.25)
+        youtube.answer("VISIONOS", StreamStubResponse(error: URLError(.notConnectedToInternet)))
+        youtube.answer("ANDROID_VR", StreamStubResponse(error: URLError(.notConnectedToInternet)))
+        let route = RouteBox("offline")
+        let resolver = youtube.resolver(catalog: [.visionOS, .androidVR], networkKey: { route.get() })
+
+        let staleWalk = Task { try? await resolver.resolve(video) }
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        // Reconnect before the in-flight offline walk finishes.
+        youtube.delayPlayerAnswers(0)
+        youtube.answer("VISIONOS", fixture: "player_visionos_ok.json")
+        route.set("cellular")
+        let reconnected = try await resolver.resolve("kJQP7kiw5Fk")
+        XCTAssertEqual(reconnected.profileId, "visionos")
+
+        _ = await staleWalk.value
+        let next = try await resolver.resolve("aaaaaaaaaa5")
+        XCTAssertEqual(next.profileId, "visionos", "stale pre-reconnect offline walk must not re-arm cooldown")
     }
 
     func testContentLengthIsExposed() async throws {

@@ -28,6 +28,8 @@ final class ReplayEnrichment {
     private var retryAt: [String: ContinuousClock.Instant] = [:]
     private let retryGap: Duration
     private let shouldDrain: @MainActor () -> Bool
+    private var deferredTracks: [String] = []
+    private var deferredTrackSet: Set<String> = []
     private var draining = false
 
     /// - `searchArtist`: the top hit of a YouTube Music artist search for the name.
@@ -77,30 +79,54 @@ final class ReplayEnrichment {
         // ids this endpoint has never heard of, and asking would be a failed request per play.
         if song.localUri != nil || song.videoId.count != Self.youTubeIdLength { return song }
         if let at = retryAt[song.videoId], ContinuousClock.now < at { return song }
-        guard shouldDrain() else { return song }
-        if asked.insert(song.videoId).inserted {
-            let videoId = song.videoId
-            Task {
-                guard let found = try? await self.trackLinks(videoId) else {
-                    // A failure is not an answer: forgotten, so a later sample asks again.
-                    self.asked.remove(videoId)
-                    self.retryAt[videoId] = .now + self.retryGap
-                    return
-                }
-                self.extras[videoId] = found
-                // Credits what was already banked for the track before the answer landed.
-                self.stats.noteMetadata(found)
+        guard shouldDrain() else {
+            if !asked.contains(song.videoId), deferredTrackSet.insert(song.videoId).inserted {
+                deferredTracks.append(song.videoId)
             }
+            return song
         }
+        drainDeferredTracksIfNeeded()
+        lookupTrack(song.videoId)
         return song
     }
 
-    /// Looks up the artists the recorder has noticed, one at a time, when there are any waiting.
+    private func lookupTrack(_ videoId: String) {
+        if let at = retryAt[videoId], ContinuousClock.now < at { return }
+        guard asked.insert(videoId).inserted else { return }
+        Task {
+            guard let found = try? await self.trackLinks(videoId) else {
+                // A failure is not an answer: forgotten, so a later sample asks again.
+                self.asked.remove(videoId)
+                self.retryAt[videoId] = .now + self.retryGap
+                return
+            }
+            self.extras[videoId] = found
+            // Credits what was already banked for the track before the answer landed.
+            self.stats.noteMetadata(found)
+        }
+    }
+
+    private func drainDeferredTracksIfNeeded() {
+        guard shouldDrain(), !deferredTracks.isEmpty else { return }
+        while !deferredTracks.isEmpty {
+            guard shouldDrain() else { break }
+            let videoId = deferredTracks.removeFirst()
+            deferredTrackSet.remove(videoId)
+            lookupTrack(videoId)
+        }
+    }
+
+    /// Looks up deferred tracks and the artists the recorder has noticed, one at a time, when there are any waiting.
     func drainArtistsIfNeeded() {
-        guard !draining, shouldDrain(), !facts.pendingArtists.isEmpty else { return }
+        guard shouldDrain() else { return }
+        drainDeferredTracksIfNeeded()
+        guard !draining, !facts.pendingArtists.isEmpty else { return }
         draining = true
         Task {
-            await self.facts.resolvePending()
+            let check = self.shouldDrain
+            await self.facts.resolvePending(shouldContinue: {
+                await MainActor.run { check() }
+            })
             self.draining = false
         }
     }

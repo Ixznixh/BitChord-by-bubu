@@ -632,6 +632,12 @@ final class AppModel {
         Task.detached(priority: .utility) { [streamResolver] in
             await streamResolver.prewarm()
         }
+        let networkMonitor = self.network
+        Task { [weak self] in
+            for await status in networkMonitor.statusUpdates() where status.isOnline {
+                self?.replayEnrichment.drainArtistsIfNeeded()
+            }
+        }
     }
 
     /// The app went to the background: write the restart snapshot now.
@@ -756,6 +762,7 @@ final class AppModel {
         }
         if phase == .active {
             if player.currentSong != nil { engine.refreshNowPlaying() }
+            replayEnrichment.drainArtistsIfNeeded()
             // Activation diagnostics. One cheap line per activation so a user's pasted log can answer:
             // which build, which kind of in-app page was on top (for example the sign-in web view),
             // whether the app published anything to the system, and where the audio is

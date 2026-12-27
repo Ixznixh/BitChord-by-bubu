@@ -230,8 +230,9 @@ actor InnerTubeStreamExtractor {
             index += 1
             appendBenchedFallbackIfNeeded()
         }
+        let verdict = Self.verdict(permanent, answers: answers)
         return .exhausted(
-            permanent: Self.verdict(permanent, answers: answers), offered: offered,
+            permanent: (sawOffline && verdict == .removed) ? nil : verdict, offered: offered,
             detail: details.isEmpty ? "no client to ask" : details.joined(separator: "; "), unavailable: unavailable,
             offline: sawOffline
         )

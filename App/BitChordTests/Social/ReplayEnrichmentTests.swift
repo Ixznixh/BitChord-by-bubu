@@ -274,10 +274,58 @@ final class ReplayEnrichmentTests: XCTestCase {
         XCTAssertFalse(facts.pendingArtists.isEmpty, "artist lookup deferred while shouldDrain is false")
 
         allowed = true
-        _ = enrichment.enriched(bareSong())
         enrichment.drainArtistsIfNeeded()
-        await waitUntil("deferred lookups run once allowed") {
+        await waitUntil("deferred lookups run once allowed without replaying track") {
             calls.all == [self.id] && facts.replayBrowseId(for: "Some Band") == "UCband"
         }
+        _ = enrichment.enriched(bareSong())
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(calls.all, [id], "deferred track is looked up only once")
+    }
+
+    func testResolvePendingStopsWhenShouldDrainClosesAndKeepsRemainingArtists() async {
+        final class Gate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: Bool
+            init(_ value: Bool) { self.value = value }
+            func get() -> Bool { lock.withLock { value } }
+            func set(_ next: Bool) { lock.withLock { value = next } }
+        }
+        let gate = Gate(true)
+        let lookedUp = Calls()
+        let facts = ReplayArtistFacts(store: JSONFileStore(directory: makeTemporaryDirectory(self)), genresEnabled: false)
+        let stats = ReplayListeningStats(store: JSONFileStore(directory: makeTemporaryDirectory(self)), facts: facts)
+        let enrichment = ReplayEnrichment(
+            stats: stats,
+            facts: facts,
+            spacing: .zero,
+            trackLinks: { _ in throw URLError(.notConnectedToInternet) },
+            searchArtist: { name in
+                lookedUp.add(name)
+                gate.set(false)
+                return ReplayArtistCard(title: name, imageUrl: "https://example.test/face.jpg", browseId: "UC-\(name)")
+            },
+            genres: { _ in [] },
+            shouldDrain: { gate.get() }
+        )
+        stats.record(bareSong("aaaaaaaaaaa", artist: "Artist One"), playedMs: 60_000, countsAsPlay: true)
+        stats.record(bareSong("bbbbbbbbbbb", artist: "Artist Two"), playedMs: 60_000, countsAsPlay: true)
+        XCTAssertEqual(facts.pendingArtists, ["Artist One", "Artist Two"])
+
+        enrichment.drainArtistsIfNeeded()
+        await waitUntil("first artist finishes and drain stops") {
+            facts.replayBrowseId(for: "Artist One") == "UC-Artist One" && lookedUp.all == ["Artist One"]
+        }
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(lookedUp.all, ["Artist One"], "second artist must not run after shouldDrain closes")
+        XCTAssertEqual(facts.pendingArtists, ["Artist Two"], "unprocessed artist remains queued")
+
+        gate.set(true)
+        enrichment.drainArtistsIfNeeded()
+        await waitUntil("second artist resolves after gate reopens") {
+            facts.replayBrowseId(for: "Artist Two") == "UC-Artist Two"
+        }
+        XCTAssertEqual(lookedUp.all, ["Artist One", "Artist Two"])
+        XCTAssertTrue(facts.pendingArtists.isEmpty)
     }
 }
