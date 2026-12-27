@@ -142,13 +142,19 @@ final class AutomixTransitionPlanner: TransitionPlanning {
     static func spec(for plan: TransitionPlan, currentState: AutomixAnalysisState, nextState: AutomixAnalysisState) -> TransitionSpec? {
         guard !plan.blocked, plan.fadeSeconds > 0 else { return nil }
         let markable = plan.markerVisible && currentState == .analysed && (nextState == .analysed || nextState == .refining)
+        let style = MixStyleId.of(plan.mixStyle).map(MixStyles.style)
+        let outgoingGain = style.map { gainCurve(for: $0, outgoing: true) } ?? .equalPowerFall
+        let incomingGain = style.map { gainCurve(for: $0, outgoing: false) } ?? .equalPowerRise
+        // `echoSeconds` and `inStartFraction` are carried on TransitionSpec so the engine contract
+        // stays lossless; `usesV112MixPlanner` remains false until Playback applies echo-send DSP
+        // and delayed incoming start automation.
         return TransitionSpec(
             startTime: plan.transitionStart,
             overlap: plan.fadeSeconds,
             incomingCueTime: plan.incomingCueTime,
             incomingRate: plan.incomingPlaybackRate,
-            outgoingGain: .equalPowerFall,
-            incomingGain: .equalPowerRise,
+            outgoingGain: outgoingGain,
+            incomingGain: incomingGain,
             filters: .ride(TransitionFilterRide(
                 style: rideStyle(plan.transitionStyle),
                 bassSwap: plan.bassSwap,
@@ -156,8 +162,44 @@ final class AutomixTransitionPlanner: TransitionPlanning {
                 filterSweep: plan.filterSweep,
                 vocalOverlap: plan.vocalOverlap
             )),
-            markerVisible: markable
+            markerVisible: markable,
+            echoSeconds: plan.echoSeconds,
+            inStartFraction: plan.inStartFraction
         )
+    }
+
+    static func gainCurve(for style: MixStyle, outgoing: Bool) -> TransitionGainCurve {
+        let keys = (outgoing ? style.out : style.into)[.gain] ?? []
+        guard !keys.isEmpty else { return outgoing ? .equalPowerFall : .equalPowerRise }
+        if keys.count == 2, keys[0].at == 0, keys[1].at == 1 {
+            if outgoing, keys[0].value == 1, keys[1].value == 0 {
+                if keys[1].ease == .cos { return .equalPowerFall }
+                if keys[1].ease == .linear { return .linearFall }
+            }
+            if !outgoing, keys[0].value == 0, keys[1].value == 1 {
+                if keys[1].ease == .sin { return .equalPowerRise }
+                if keys[1].ease == .linear { return .linearRise }
+            }
+        }
+        let subdivisions = 8
+        var frames: [TransitionGainKeyframe] = []
+        frames.reserveCapacity(keys.count * subdivisions)
+        frames.append(TransitionGainKeyframe(progress: keys[0].at, gain: Float(keys[0].value)))
+        for idx in 1..<keys.count {
+            let previous = keys[idx - 1]
+            let current = keys[idx]
+            if current.ease != .linear && current.at > previous.at {
+                for step in 1..<subdivisions {
+                    let progress = previous.at + (current.at - previous.at) * Double(step) / Double(subdivisions)
+                    frames.append(TransitionGainKeyframe(
+                        progress: progress,
+                        gain: Float(MixStyles.laneValue(.gain, keys: keys, at: progress))
+                    ))
+                }
+            }
+            frames.append(TransitionGainKeyframe(progress: current.at, gain: Float(current.value)))
+        }
+        return .keyframes(frames)
     }
 
     static func rideStyle(_ style: TransitionStyle) -> TransitionFilterRide.Style {

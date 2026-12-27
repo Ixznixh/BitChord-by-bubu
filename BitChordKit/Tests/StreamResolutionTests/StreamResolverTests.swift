@@ -334,6 +334,75 @@ final class StreamResolverTests: XCTestCase {
         XCTAssertEqual(next.profileId, "visionos", "stale pre-reconnect offline walk must not re-arm cooldown")
     }
 
+    func testCallerArrivingDuringWaitOutJoinsTheWalkDespiteOfflineCooldown() async throws {
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func next() -> Int { lock.withLock { value += 1; return value } }
+            func get() -> Int { lock.withLock { value } }
+        }
+        let embedded = StreamClientProfile(
+            id: StreamClientProfile.webEmbedded.id, clientName: "ANDROID_VR", clientVersion: "1.65.10", clientNameId: "28",
+            userAgent: StreamPlayerClient.androidVR.userAgent, endpointHost: "www.youtube.com", requiresVisitorData: true
+        )
+        let probeCalls = Counter()
+        let visionCalls = Counter()
+        let enteredWaitOut = DispatchSemaphore(value: 0)
+        let releaseWarmUp = DispatchSemaphore(value: 0)
+        defer { releaseWarmUp.signal() }
+        let server = StreamStubServer { request in
+            let url = request.url
+            if url.isGoogleVideo {
+                let attempt = probeCalls.next()
+                if attempt == 1 {
+                    return StreamStubResponse(status: 403, headers: ["Content-Type": "text/plain"])
+                }
+                enteredWaitOut.signal()
+                XCTAssertEqual(releaseWarmUp.wait(timeout: .now() + 5), .success, "waitOut probe should wait for second caller")
+                return .audio(bytes: 64 * 1024)
+            }
+            if url.path == "/youtubei/v1/player" {
+                let context = request.jsonBody?["context"] as? [String: Any]
+                let client = (context?["client"] as? [String: Any])?["clientName"] as? String
+                if client == "ANDROID_VR" {
+                    return .json(StreamFixture.data("player_android_vr_ok.json"))
+                }
+                _ = visionCalls.next()
+                return StreamStubResponse(error: URLError(.notConnectedToInternet))
+            }
+            switch (url.host, url.path) {
+            case ("music.youtube.com", "/"): return .text(StreamFixture.string("music_shell_signed_out.html"))
+            case ("www.youtube.com", "/sw.js_data"): return .text(StreamFixture.string("sw_js_data.txt"))
+            default: return StreamStubResponse(status: 404)
+            }
+        }
+        var configuration = StreamResolver.Configuration()
+        configuration.catalog = [embedded, .visionOS]
+        configuration.probeTimeout = 4
+        let clock = StreamTestClock()
+        let resolver = StreamResolver(
+            session: server.session,
+            configuration: configuration,
+            visitorData: StreamVisitorDataStore(session: server.session, now: clock.function),
+            now: clock.function,
+            networkBlock: YouTubeNetworkBlock(now: clock.function)
+        )
+
+        let first = Task { try await resolver.resolve(self.video) }
+        XCTAssertEqual(enteredWaitOut.wait(timeout: .now() + 5), .success, "first walk should enter waitOut after offline exhaustion")
+
+        let second = Task { try await resolver.resolve(self.video) }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        releaseWarmUp.signal()
+
+        let firstStream = try await first.value
+        let secondStream = try await second.value
+        XCTAssertEqual(firstStream.profileId, StreamClientProfile.webEmbedded.id)
+        XCTAssertEqual(secondStream.profileId, StreamClientProfile.webEmbedded.id)
+        XCTAssertEqual(firstStream.url, secondStream.url)
+        XCTAssertEqual(visionCalls.get(), 1, "second caller must join the active walk rather than starting another")
+    }
+
     func testContentLengthIsExposed() async throws {
         let resolver = FakeYouTube().resolver()
         let length = try await resolver.contentLength(for: video)

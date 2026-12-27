@@ -59,12 +59,16 @@ final class TransitionSpecTests: XCTestCase {
             outgoing: []
         )
         XCTAssertTrue(TransitionSpec(startTime: 0, overlap: 8, filters: keyed).isRealMix)
+        XCTAssertTrue(TransitionSpec(startTime: 0, overlap: 8, echoSeconds: 0.25).isRealMix)
+        XCTAssertTrue(TransitionSpec(startTime: 0, overlap: 8, inStartFraction: 0.4).isRealMix)
     }
 
     func testNonsenseInputsAreSanitised() {
-        let spec = TransitionSpec(startTime: 10, overlap: 4, incomingCueTime: -3, incomingRate: 0)
+        let spec = TransitionSpec(startTime: 10, overlap: 4, incomingCueTime: -3, incomingRate: 0, echoSeconds: -1, inStartFraction: 1.5)
         XCTAssertEqual(spec.incomingCueTime, 0)
         XCTAssertEqual(spec.incomingRate, 1)
+        XCTAssertEqual(spec.echoSeconds, 0)
+        XCTAssertEqual(spec.inStartFraction, 1)
     }
 }
 

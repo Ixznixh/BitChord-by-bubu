@@ -188,6 +188,8 @@ public final class AutomixAnalysisStore: @unchecked Sendable {
         var lowEnergyCurve: [StoredEnergy] = []
         var vocalActivityMask: [Double] = []
         var vocalProbability = 0.0
+        var headBeats: StoredBeatSide?
+        var tailBeats: StoredBeatSide?
 
         init(_ analysis: TrackAnalysis) {
             duration = analysis.duration
@@ -212,6 +214,8 @@ public final class AutomixAnalysisStore: @unchecked Sendable {
             lowEnergyCurve = analysis.lowEnergyCurve.map(StoredEnergy.init)
             vocalActivityMask = analysis.vocalActivityMask.map(AutomixAnalysisStore.round)
             vocalProbability = analysis.vocalProbability
+            headBeats = analysis.headBeats.map(StoredBeatSide.init)
+            tailBeats = analysis.tailBeats.map(StoredBeatSide.init)
         }
 
         init(from decoder: Decoder) throws {
@@ -239,6 +243,8 @@ public final class AutomixAnalysisStore: @unchecked Sendable {
             lowEnergyCurve = try c.decodeIfPresent([StoredEnergy].self, forKey: .lowEnergyCurve) ?? []
             vocalActivityMask = try c.decodeIfPresent([Double].self, forKey: .vocalActivityMask) ?? []
             vocalProbability = try c.decodeIfPresent(Double.self, forKey: .vocalProbability) ?? 0
+            headBeats = try c.decodeIfPresent(StoredBeatSide.self, forKey: .headBeats)
+            tailBeats = try c.decodeIfPresent(StoredBeatSide.self, forKey: .tailBeats)
         }
 
         func toAnalysis(trackId: String) -> TrackAnalysis {
@@ -268,8 +274,28 @@ public final class AutomixAnalysisStore: @unchecked Sendable {
                 lowEnergyCurve: lowEnergyCurve.map(\.sample),
                 vocalActivityMask: vocalActivityMask,
                 vocalProbability: vocalProbability,
+                headBeats: headBeats?.side,
+                tailBeats: tailBeats?.side,
                 vocalWindows: TrackAnalysis.derivedVocalWindows(energyCurve: curve, vocalActivityMask: vocalActivityMask)
             )
+        }
+    }
+
+    struct StoredBeatSide: Codable, Equatable {
+        var beats: [Double]
+        var downbeats: [Double]
+        var bpm: Double
+        var confidence: Double
+
+        init(_ side: BeatSide) {
+            beats = side.beats.map(AutomixAnalysisStore.round)
+            downbeats = side.downbeats.map(AutomixAnalysisStore.round)
+            bpm = side.bpm
+            confidence = side.confidence
+        }
+
+        var side: BeatSide {
+            BeatSide(beats: beats, downbeats: downbeats, bpm: bpm, confidence: confidence)
         }
     }
 

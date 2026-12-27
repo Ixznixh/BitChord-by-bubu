@@ -221,7 +221,8 @@ final class LyricTextLayout {
             return (endEdge, endEdge)
         }
         let clampedStart = max(word.lowerBound, row.characters.lowerBound)
-        let clampedEnd = min(word.upperBound, row.characters.upperBound)
+        let upperLimit = row.truncatedFrom.map { min(row.characters.upperBound, $0) } ?? row.characters.upperBound
+        let clampedEnd = min(word.upperBound, upperLimit)
         if clampedEnd > clampedStart {
             let wordGlyphs = layoutManager.glyphRange(
                 forCharacterRange: NSRange(location: clampedStart, length: clampedEnd - clampedStart),

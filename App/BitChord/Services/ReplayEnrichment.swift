@@ -88,7 +88,7 @@ final class ReplayEnrichment {
             return song
         }
         drainDeferredTracksIfNeeded()
-        if !deferredTrackSet.contains(song.videoId) {
+        if !asked.contains(song.videoId), !deferredTrackSet.contains(song.videoId) {
             let videoId = song.videoId
             Task { [weak self] in
                 await self?.performTrackLookup(videoId)

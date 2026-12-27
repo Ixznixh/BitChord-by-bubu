@@ -16,6 +16,8 @@ final class AutomixAnalysisStoreTests: XCTestCase {
         analysis.vocalActivityMask = [0.87654321]
         analysis.lowEnergyCurve = [EnergySample(time: 2, energy: 0.5)]
         analysis.pickupTime = nil
+        analysis.headBeats = BeatSide(beats: [0.5004, 1.0006], downbeats: [0.5004], bpm: 120, confidence: 0.9)
+        analysis.tailBeats = BeatSide(beats: [190.1234, 190.6236], downbeats: [190.1234], bpm: 120, confidence: 0.85)
         store.save("abc", analysis)
 
         let loaded = try XCTUnwrap(AutomixAnalysisStore(directory: store.directory).load("abc"))
@@ -28,6 +30,8 @@ final class AutomixAnalysisStoreTests: XCTestCase {
         XCTAssertEqual(loaded.energyCurve, [EnergySample(time: 1.0, energy: 0.333)])
         XCTAssertEqual(loaded.vocalActivityMask, [0.877])
         XCTAssertEqual(loaded.lowEnergyCurve, [EnergySample(time: 2, energy: 0.5)])
+        XCTAssertEqual(loaded.headBeats, BeatSide(beats: [0.5, 1.001], downbeats: [0.5], bpm: 120, confidence: 0.9))
+        XCTAssertEqual(loaded.tailBeats, BeatSide(beats: [190.123, 190.624], downbeats: [190.123], bpm: 120, confidence: 0.85))
         XCTAssertEqual(loaded.mixInCandidates.map(\.type), analysis.mixInCandidates.map(\.type))
         XCTAssertEqual(loaded.audibleStartTime, analysis.audibleStartTime)
         XCTAssertNil(loaded.pickupTime)

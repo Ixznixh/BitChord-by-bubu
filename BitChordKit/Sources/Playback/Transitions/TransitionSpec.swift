@@ -154,6 +154,12 @@ public struct TransitionSpec: Hashable, Sendable {
     /// Whether the UI may draw this transition's window on the scrubber. The Android controller
     /// only showed it once both tracks were analysed; the planner decides that here.
     public var markerVisible: Bool
+    /// Beat-synced echo delay in seconds for echo-out styles (0 when unused). Carried for the
+    /// engine while echo-send DSP automation is wired up.
+    public var echoSeconds: TimeInterval
+    /// Fraction of the transition (0…1) before the incoming track begins sounding (0 for
+    /// simultaneous entry).
+    public var inStartFraction: Double
 
     public init(
         startTime: TimeInterval,
@@ -163,7 +169,9 @@ public struct TransitionSpec: Hashable, Sendable {
         outgoingGain: TransitionGainCurve = .equalPowerFall,
         incomingGain: TransitionGainCurve = .equalPowerRise,
         filters: TransitionFilterAutomation = .none,
-        markerVisible: Bool = false
+        markerVisible: Bool = false,
+        echoSeconds: TimeInterval = 0,
+        inStartFraction: Double = 0
     ) {
         self.startTime = startTime
         self.overlap = overlap
@@ -173,6 +181,8 @@ public struct TransitionSpec: Hashable, Sendable {
         self.incomingGain = incomingGain
         self.filters = filters
         self.markerVisible = markerVisible
+        self.echoSeconds = max(echoSeconds, 0)
+        self.inStartFraction = min(max(inStartFraction, 0), 1)
     }
 
     /// Where the outgoing track's part of the transition ends.
@@ -185,10 +195,12 @@ public struct TransitionSpec: Hashable, Sendable {
     }
 
     /// Whether this transition does something a plain crossfade could not — a filtering style, an
-    /// incoming track cued into its arrangement, or a tempo stretch. What the Android controller
-    /// lit the scrubber up for (`isRealMix`); an unanalysed pair fading equal-power from 0:00 is not.
+    /// incoming track cued into its arrangement, a tempo stretch, echo delay, or delayed entry.
+    /// What the Android controller lit the scrubber up for (`isRealMix`); an unanalysed pair
+    /// fading equal-power from 0:00 is not.
     public var isRealMix: Bool {
-        filters.filtersAnything || incomingCueTime > 0 || incomingRate != 1
+        filters.filtersAnything || incomingCueTime > 0 || incomingRate != 1 ||
+            echoSeconds > 0 || inStartFraction > 0
     }
 }
 

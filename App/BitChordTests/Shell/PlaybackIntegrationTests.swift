@@ -142,6 +142,34 @@ final class AutomixPlannerWiringTests: XCTestCase {
         XCTAssertEqual(items.first { $0.name == "d" }?.value, "268")
     }
 
+    func testSpecCarriesEchoDelayInStartFractionAndStyleGainCurves() throws {
+        let plan = TransitionPlan(
+            markerVisible: true,
+            reason: "echo out",
+            transitionStart: 190,
+            transitionEnd: 198,
+            fadeSeconds: 8,
+            transitionStyle: .djFilter,
+            incomingCueTime: 0,
+            incomingPlaybackRate: 1,
+            filterSweep: 1,
+            beatSeconds: 0.5,
+            echoSeconds: 0.5,
+            mixStyle: MixStyleId.echoOut.rawValue,
+            mixStyleName: "echo out",
+            inStartFraction: 0.4
+        )
+        let spec = try XCTUnwrap(AutomixTransitionPlanner.spec(for: plan, currentState: .analysed, nextState: .analysed))
+        XCTAssertEqual(spec.echoSeconds, 0.5, accuracy: 1e-6)
+        XCTAssertEqual(spec.inStartFraction, 0.4, accuracy: 1e-6)
+        XCTAssertEqual(spec.incomingGain.gain(at: 0), 0, accuracy: 1e-4)
+        XCTAssertEqual(spec.incomingGain.gain(at: 0.4), 0, accuracy: 1e-4)
+        XCTAssertEqual(spec.incomingGain.gain(at: 0.7), 1, accuracy: 1e-4)
+        XCTAssertEqual(spec.outgoingGain.gain(at: 0.25), 1, accuracy: 1e-4)
+        XCTAssertEqual(spec.outgoingGain.gain(at: 0.65), 0, accuracy: 1e-4)
+        XCTAssertTrue(spec.isRealMix)
+    }
+
     func testThePlannerIsWiredIntoTheEngineAndCarriesTheCueAndRate() async throws {
         // End to end through the real engine: Automix on, the planner answers with a cued,
         // stretched blend, and the incoming track opens at its cue.

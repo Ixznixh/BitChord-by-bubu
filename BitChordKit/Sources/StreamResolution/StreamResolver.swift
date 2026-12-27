@@ -183,6 +183,13 @@ public actor StreamResolver {
         // the first is told so without a request being sent.
         if let reason = unplayableReason(videoId) { throw StreamResolutionError.permanentlyUnplayable(reason: reason) }
 
+        // Join an already-running walk before applying the offline cooldown: a caller arriving
+        // during waitOut (or any active walk) should share that walk's result instead of failing
+        // immediately when only a new walk should be gated by offlineUntil.
+        if inFlight[key] != nil {
+            return try await coalescedResolve(key)
+        }
+
         if let until = offlineUntil {
             if now() < until {
                 throw StreamResolutionError.noPlayableStream(detail: "offline (cooling down)")

@@ -44,7 +44,7 @@ public final class TrackAnalyzer: @unchecked Sendable {
 
     /// What an unmeasured instant reads as. Below the policy's vocal threshold by design, so
     /// absence of measurement is never mistaken for absence of a vocal, or for the presence of one.
-    static let neutralVocal = 0.5
+    static let neutralVocal = TrackAnalysis.neutralVocalActivity
 
     /// How much more than the average-bitrate estimate of the opening window to insist on before
     /// decoding it: the container header, and an opening rarely at its own average bitrate.
@@ -552,7 +552,8 @@ public final class TrackAnalyzer: @unchecked Sendable {
             pickupTime: entry?.pickupTime,
             introEndTime: entry?.introEndTime ?? 0,
             mixInTime: entry?.mixInTime ?? 0,
-            mixInCandidates: entry?.mixInCandidates ?? []
+            mixInCandidates: entry?.mixInCandidates ?? [],
+            headBeats: Self.beatSide(grid)
         )
     }
 
@@ -702,8 +703,20 @@ public final class TrackAnalyzer: @unchecked Sendable {
             lowEnergyCurve: features.lowEnergyCurve,
             vocalActivityMask: vocalMask,
             vocalProbability: features.vocalProbability,
+            headBeats: Self.beatSide(headGrid),
+            tailBeats: Self.beatSide(tailGrid),
             vocalWindows: TrackAnalysis.derivedVocalWindows(energyCurve: features.energyCurve, vocalActivityMask: vocalMask)
         ))
+    }
+
+    private static func beatSide(_ grid: BeatTracker.Grid?) -> BeatSide? {
+        guard let grid else { return nil }
+        return BeatSide(
+            beats: grid.beats,
+            downbeats: grid.downbeats,
+            bpm: grid.bpm,
+            confidence: grid.beatConfidence
+        )
     }
 
     /// Everything a decoded region contributes, once its audio has been let go of.
