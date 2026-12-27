@@ -173,7 +173,16 @@ final class AppModel {
                 }
                 return nil
             },
-            genres: { await MusicBrainzArtistGenres.fetch(artist: $0, session: BitChordHTTP.session) }
+            genres: { await MusicBrainzArtistGenres.fetch(artist: $0, session: BitChordHTTP.session) },
+            shouldDrain: { [weak self] in
+                guard let self else { return false }
+                let net = self.network.status
+                guard net.isOnline else { return false }
+                if !self.isInForeground && (net.isConstrained || net.interface == .cellular || net.isExpensive || PowerProfile.shared.isLowPowerModeEnabled) {
+                    return false
+                }
+                return true
+            }
         )
     }()
 
@@ -762,10 +771,21 @@ final class AppModel {
         if phase == .background {
             // Held open until the list is on disk: the process may be suspended a moment from now.
             if offlineBackup.needsFlush {
-                let token = UIApplication.shared.beginBackgroundTask(withName: "offline-backup")
-                Task {
-                    await offlineBackup.flush()
-                    UIApplication.shared.endBackgroundTask(token)
+                var token: UIBackgroundTaskIdentifier = .invalid
+                let endTask: @MainActor () -> Void = {
+                    guard token != .invalid else { return }
+                    let id = token
+                    token = .invalid
+                    UIApplication.shared.endBackgroundTask(id)
+                }
+                token = UIApplication.shared.beginBackgroundTask(withName: "offline-backup") {
+                    MainActor.assumeIsolated { endTask() }
+                }
+                if token != .invalid {
+                    Task { @MainActor in
+                        await offlineBackup.flush()
+                        endTask()
+                    }
                 }
             }
             didEnterBackground()

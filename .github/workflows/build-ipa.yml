@@ -38,9 +38,10 @@ jobs:
           restore-keys: spm-release-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Build unsigned IPA
-        env:
-          JOBS: 2
         run: |
+          JOBS="$(sysctl -n hw.ncpu 2>/dev/null || echo 3)"
+          export JOBS
+          echo "Building IPA with JOBS=$JOBS"
           bash scripts/ci-build-with-progress.sh "$RUNNER_TEMP/ipa-build.log" scripts/make-ipa.sh
 
       - name: Upload IPA build diagnostics

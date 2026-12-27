@@ -27,6 +27,7 @@ final class ReplayEnrichment {
     /// gap an offline device would make a request per tick.
     private var retryAt: [String: ContinuousClock.Instant] = [:]
     private let retryGap: Duration
+    private let shouldDrain: @MainActor () -> Bool
     private var draining = false
 
     /// - `searchArtist`: the top hit of a YouTube Music artist search for the name.
@@ -39,12 +40,14 @@ final class ReplayEnrichment {
         retryGap: Duration = .seconds(60),
         trackLinks: @escaping @Sendable (String) async throws -> Song,
         searchArtist: @escaping @Sendable (String) async -> ReplayArtistCard?,
-        genres: @escaping @Sendable (String) async -> [String]?
+        genres: @escaping @Sendable (String) async -> [String]?,
+        shouldDrain: @escaping @MainActor () -> Bool = { true }
     ) {
         self.stats = stats
         self.facts = facts
         self.trackLinks = trackLinks
         self.retryGap = retryGap
+        self.shouldDrain = shouldDrain
         facts.cardProvider = { name in
             try? await Task.sleep(for: spacing)
             return await searchArtist(name)
@@ -74,6 +77,7 @@ final class ReplayEnrichment {
         // ids this endpoint has never heard of, and asking would be a failed request per play.
         if song.localUri != nil || song.videoId.count != Self.youTubeIdLength { return song }
         if let at = retryAt[song.videoId], ContinuousClock.now < at { return song }
+        guard shouldDrain() else { return song }
         if asked.insert(song.videoId).inserted {
             let videoId = song.videoId
             Task {
@@ -93,7 +97,7 @@ final class ReplayEnrichment {
 
     /// Looks up the artists the recorder has noticed, one at a time, when there are any waiting.
     func drainArtistsIfNeeded() {
-        guard !draining, !facts.pendingArtists.isEmpty else { return }
+        guard !draining, shouldDrain(), !facts.pendingArtists.isEmpty else { return }
         draining = true
         Task {
             await self.facts.resolvePending()

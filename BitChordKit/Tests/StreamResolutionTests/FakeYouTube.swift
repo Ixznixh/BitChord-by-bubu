@@ -109,6 +109,7 @@ final class FakeYouTube: @unchecked Sendable {
         catalog: [StreamClientProfile] = StreamClientProfile.defaultCatalog, cipher: Bool = false,
         auth: StreamAuthProvider? = nil, ceiling: Int = Int.max, clock: StreamTestClock = StreamTestClock(),
         hedgeDelay: TimeInterval? = nil,
+        networkKey: @escaping @Sendable () -> String? = { nil },
         networkBlock: YouTubeNetworkBlock? = nil
     ) -> StreamResolver {
         var configuration = StreamResolver.Configuration()
@@ -116,6 +117,7 @@ final class FakeYouTube: @unchecked Sendable {
         configuration.playbackCeilingKbps = { ceiling }
         configuration.probeTimeout = 2
         configuration.hedgeDelay = hedgeDelay
+        configuration.networkKey = networkKey
         return StreamResolver(
             session: session, configuration: configuration,
             visitorData: StreamVisitorDataStore(session: session, now: clock.function),

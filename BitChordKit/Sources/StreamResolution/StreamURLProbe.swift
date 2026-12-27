@@ -66,19 +66,15 @@ struct StreamURLProbe: Sendable {
         let session = self.session
         let timeout = self.timeout
 
-        return await withTaskGroup(of: Verdict?.self) { group in
-            group.addTask { await Self.read(request, session: session) }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
-                return nil
+        do {
+            return try await withStreamTimeout(timeout) {
+                await Self.read(request, session: session)
             }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            guard let verdict = first else {
-                streamLog.warning("probe timed out after \(timeout, privacy: .public)s")
-                return .unreachable
-            }
-            return verdict
+        } catch is StreamTimeoutError {
+            streamLog.warning("probe timed out after \(timeout, privacy: .public)s")
+            return .unreachable
+        } catch {
+            return .unreachable
         }
     }
 

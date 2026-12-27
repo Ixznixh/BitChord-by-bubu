@@ -168,6 +168,96 @@ final class StreamResolverTests: XCTestCase {
         XCTAssertEqual(youtube.playerRequests.count, 2)
     }
 
+    func testOfflineFlapPreservesCachedStreamAndOnlineSwitchInvalidatesIt() async throws {
+        final class RouteBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: String?
+            init(_ value: String?) { self.value = value }
+            func get() -> String? { lock.withLock { value } }
+            func set(_ next: String?) { lock.withLock { value = next } }
+        }
+        let youtube = FakeYouTube()
+        let route = RouteBox("cellular")
+        let resolver = youtube.resolver(networkKey: { route.get() })
+        let first = try await resolver.resolve(video)
+        XCTAssertEqual(youtube.playerRequests.count, 1)
+
+        route.set("offline")
+        _ = try await resolver.resolve(video)
+        route.set("cellular")
+        let afterFlap = try await resolver.resolve(video)
+        XCTAssertEqual(afterFlap, first)
+        XCTAssertEqual(youtube.playerRequests.count, 1, "returning to the same online route must keep the cache")
+
+        route.set("wifi")
+        _ = try await resolver.resolve(video)
+        XCTAssertEqual(youtube.playerRequests.count, 2, "switching between online routes invalidates the cache")
+    }
+
+    func testOfflineErrorTriggersCooldownAndClearsOnReconnect() async throws {
+        final class RouteBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: String?
+            init(_ value: String?) { self.value = value }
+            func get() -> String? { lock.withLock { value } }
+            func set(_ next: String?) { lock.withLock { value = next } }
+        }
+        let youtube = FakeYouTube()
+        youtube.answer("VISIONOS", StreamStubResponse(error: URLError(.notConnectedToInternet)))
+        youtube.answer("ANDROID_VR", StreamStubResponse(error: URLError(.notConnectedToInternet)))
+        let clock = StreamTestClock()
+        let route = RouteBox("offline")
+        let resolver = youtube.resolver(catalog: [.visionOS, .androidVR], clock: clock, networkKey: { route.get() })
+
+        do {
+            _ = try await resolver.resolve(video)
+            XCTFail("expected offline failure")
+        } catch let error as StreamResolutionError {
+            XCTAssertFalse(error.isPermanent)
+        }
+        let asked = youtube.playerRequests.count
+        XCTAssertEqual(asked, 1)
+
+        do {
+            _ = try await resolver.resolve("kJQP7kiw5Fk")
+            XCTFail("expected cooldown failure")
+        } catch let error as StreamResolutionError {
+            XCTAssertFalse(error.isPermanent)
+        }
+        XCTAssertEqual(youtube.playerRequests.count, asked, "cooldown avoids hammering YouTube while offline")
+
+        // Restoring an online route clears the cooldown immediately.
+        youtube.answer("VISIONOS", fixture: "player_visionos_ok.json")
+        route.set("cellular")
+        let recovered = try await resolver.resolve("kJQP7kiw5Fk")
+        XCTAssertEqual(recovered.profileId, "visionos")
+        XCTAssertGreaterThan(youtube.playerRequests.count, asked)
+    }
+
+    func testOfflineFlapDoesNotUnbenchRefusedClient() async throws {
+        final class RouteBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: String?
+            init(_ value: String?) { self.value = value }
+            func get() -> String? { lock.withLock { value } }
+            func set(_ next: String?) { lock.withLock { value = next } }
+        }
+        let youtube = FakeYouTube()
+        youtube.media("VISIONOS", StreamStubResponse(status: 403, headers: ["Content-Type": "text/plain"]))
+        let route = RouteBox("cellular")
+        let resolver = youtube.resolver(catalog: [.visionOS, .androidVR], networkKey: { route.get() })
+        for id in ["aaaaaaaaaa1", "aaaaaaaaaa2", "aaaaaaaaaa3"] {
+            let stream = try await resolver.resolve(id)
+            XCTAssertEqual(stream.profileId, "android_vr")
+        }
+        let visionCallsBefore = youtube.playerRequests("VISIONOS").count
+        route.set("offline")
+        route.set("cellular")
+        let afterFlap = try await resolver.resolve("aaaaaaaaaa4")
+        XCTAssertEqual(afterFlap.profileId, "android_vr")
+        XCTAssertEqual(youtube.playerRequests("VISIONOS").count, visionCallsBefore, "offline flap must not unbench VISIONOS")
+    }
+
     func testContentLengthIsExposed() async throws {
         let resolver = FakeYouTube().resolver()
         let length = try await resolver.contentLength(for: video)

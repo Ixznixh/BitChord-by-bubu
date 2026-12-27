@@ -80,9 +80,13 @@ public actor StreamResolver {
     private var inFlight: [ResolveKey: SharedWalk<ResolvedYouTubeStream>] = [:]
     private var sessionGeneration = 0
     private var lastNetworkKey: String?
+    private var lastOnlineRoute: String?
+    private var offlineUntil: Date?
 
     /// Enough for the queue in hand; this is a latency cache, not a store.
     static let maxRemembered = 32
+    /// Short pause after an actual offline error so dead spots don't trigger a resolve storm.
+    static let offlineCooldown: TimeInterval = 3
 
     /// - Parameters:
     ///   - session: every request (player, probe, cipher, visitor id) goes through it.
@@ -151,14 +155,18 @@ public actor StreamResolver {
         guard YouTubeVideoId.isValid(videoId) else { throw StreamResolutionError.invalidVideoId(videoId) }
         let route = configuration.networkKey()
         if route != lastNetworkKey {
-            let hadRoute = lastNetworkKey != nil
             lastNetworkKey = route
-            if hadRoute {
-                sessionGeneration += 1
-                recent.removeAll()
-                unplayable.removeAll()
-                inFlight.removeAll()
-                await extractor.onNetworkChanged()
+            if let route, route != "offline" {
+                offlineUntil = nil
+                let switchedOnline = lastOnlineRoute != nil && lastOnlineRoute != route
+                lastOnlineRoute = route
+                if switchedOnline {
+                    sessionGeneration += 1
+                    recent.removeAll()
+                    unplayable.removeAll()
+                    inFlight.removeAll()
+                    await extractor.onNetworkChanged()
+                }
             }
         }
         await networkBlock.setRecoveryVideoId(videoId)
@@ -168,6 +176,13 @@ public actor StreamResolver {
         // A verdict, not a failure: asking again cannot change the answer, so every caller after
         // the first is told so without a request being sent.
         if let reason = unplayableReason(videoId) { throw StreamResolutionError.permanentlyUnplayable(reason: reason) }
+
+        if let until = offlineUntil {
+            if now() < until {
+                throw StreamResolutionError.noPlayableStream(detail: "offline (cooling down)")
+            }
+            offlineUntil = nil
+        }
 
         return try await coalescedResolve(key)
     }
@@ -298,7 +313,7 @@ public actor StreamResolver {
                 }
                 if verdict == .refused { await extractor.noteProbe(profileId: found.profileId, ok: false) }
                 skip.insert(found.profileId)
-            case .exhausted(_, let anyOffered, let detail, _):
+            case .exhausted(_, let anyOffered, let detail, _, _):
                 if anyOffered { offered = true }
                 streamLog.warning("no downloadable copy of \(videoId, privacy: .public): \(detail, privacy: .public)")
                 return try downloadFailure(offered: offered)
@@ -357,6 +372,9 @@ public actor StreamResolver {
         do {
             return try await resolveWithPreference(videoId, preferDolby: preferDolby, generation: generation)
         } catch StreamResolutionError.noPlayableStream where preferDolby {
+            if let until = offlineUntil, now() < until {
+                throw StreamResolutionError.noPlayableStream(detail: "offline (cooling down)")
+            }
             streamLog.warning("Dolby/multichannel walk failed for \(videoId, privacy: .public); retrying with stereo AAC")
             return try await resolveWithPreference(videoId, preferDolby: false, generation: generation)
         }
@@ -413,7 +431,8 @@ public actor StreamResolver {
                 // An unreachable probe (timeout, dropped connection) says nothing about the client.
                 if verdict == .refused { await extractor.noteProbe(profileId: found.profileId, ok: false) }
                 skip.insert(found.profileId)
-            case .exhausted(let permanent, _, let detail, let unavailable):
+            case .exhausted(let permanent, _, let detail, let unavailable, let offline):
+                if offline { offlineUntil = now().addingTimeInterval(Self.offlineCooldown) }
                 if let warmingUp, let stream = await waitOut(warmingUp, videoId: videoId, started: started) { return stream }
                 // A track's own reason (an age gate, a private video) says nothing about the network.
                 if unavailable, permanent == nil || permanent == .geoBlocked || permanent == .removed {

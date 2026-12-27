@@ -34,7 +34,8 @@ enum ExtractionOutcome: Sendable, Equatable {
     /// - permanent: a verdict about the track, when the answers support one.
     /// - offered: whether any client listed a format of the wanted container at all.
     /// - unavailable: some client called it unavailable (UNPLAYABLE or ERROR, no specific reason) or region-locked.
-    case exhausted(permanent: PermanentReason?, offered: Bool, detail: String, unavailable: Bool)
+    /// - offline: the walk ended early because the device reported no network connection.
+    case exhausted(permanent: PermanentReason?, offered: Bool, detail: String, unavailable: Bool, offline: Bool)
 }
 
 /// Walks the client catalog for one videoId and returns the first usable stream. Port of
@@ -113,7 +114,7 @@ actor InnerTubeStreamExtractor {
         let probe: UUID?
         do { probe = try await networkBlock.beginPlayer() }
         catch let error as YouTubeNetworkError { return .networkBlocked(error) }
-        catch { return .exhausted(permanent: nil, offered: false, detail: error.localizedDescription, unavailable: false) }
+        catch { return .exhausted(permanent: nil, offered: false, detail: error.localizedDescription, unavailable: false, offline: Self.isOffline(error)) }
         let outcome = await walk(videoId: videoId, selection: selection, skip: skip, probe: probe, onlyProfile: onlyProfile)
         await networkBlock.playerFailed(probe: probe)
         if case .exhausted = outcome, let retryAt = await networkBlock.cooldown {
@@ -128,6 +129,7 @@ actor InnerTubeStreamExtractor {
         var answers = 0
         var offered = false
         var unavailable = false
+        var sawOffline = false
         var refreshedVisitorData = false
         var timeouts = 0
         var details: [String] = []
@@ -172,7 +174,10 @@ actor InnerTubeStreamExtractor {
                 // same way, each after a request timeout of its own. One timeout alone may
                 // be one slow host, so it takes a second in a row, from the next client, to end
                 // the walk: a client that answers in between shows the network is up.
-                if Self.isOffline(error) { break }
+                if Self.isOffline(error) {
+                    sawOffline = true
+                    break
+                }
                 if (error as? URLError)?.code == .timedOut {
                     timeouts += 1
                     if timeouts >= 2 { break }
@@ -227,7 +232,8 @@ actor InnerTubeStreamExtractor {
         }
         return .exhausted(
             permanent: Self.verdict(permanent, answers: answers), offered: offered,
-            detail: details.isEmpty ? "no client to ask" : details.joined(separator: "; "), unavailable: unavailable
+            detail: details.isEmpty ? "no client to ask" : details.joined(separator: "; "), unavailable: unavailable,
+            offline: sawOffline
         )
     }
 
@@ -376,7 +382,7 @@ actor InnerTubeStreamExtractor {
             signatureTimestamp: signatureTimestamp, auth: sessionAuth,
             language: language(), cpn: Self.newCpn(), now: now(), embed: embed
         )
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await Self.fetchData(request, session: session, timeout: Self.requestTimeout + 2)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else {
             if YouTubeNetworkBlock.isBlock(status: status, url: response.url, body: data) {
@@ -411,7 +417,7 @@ actor InnerTubeStreamExtractor {
         request.setValue(EmbedConfig.embedUrl, forHTTPHeaderField: "Referer")
         request.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
         request.setValue("en-us,en;q=0.5", forHTTPHeaderField: "Accept-Language")
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await Self.fetchData(request, session: session, timeout: Self.requestTimeout + 2)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if YouTubeNetworkBlock.isBlock(status: status, url: response.url, body: data) {
             throw await networkBlock.recordBlock(body: data)
@@ -473,6 +479,16 @@ actor InnerTubeStreamExtractor {
             index = text.index(after: index)
         }
         return nil
+    }
+
+    private static func fetchData(_ request: URLRequest, session: URLSession, timeout: TimeInterval) async throws -> (Data, URLResponse) {
+        do {
+            return try await withStreamTimeout(timeout) {
+                try await session.data(for: request)
+            }
+        } catch is StreamTimeoutError {
+            throw URLError(.timedOut)
+        }
     }
 
     private func poTokenIfUseful(

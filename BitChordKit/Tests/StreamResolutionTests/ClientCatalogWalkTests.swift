@@ -94,7 +94,7 @@ final class ClientCatalogWalkTests: XCTestCase {
             }
             let outcome = await youtube.extractor(catalog: [.visionOS, .androidVR, .ios])
                 .extract(videoId: video, selection: .playback(maxKbps: .max), skip: [])
-            guard case .exhausted(let permanent, _, _, _) = outcome else {
+            guard case .exhausted(let permanent, _, _, _, _) = outcome else {
                 XCTFail("\(code): expected the walk to give up, got \(outcome)")
                 continue
             }
@@ -134,7 +134,7 @@ final class ClientCatalogWalkTests: XCTestCase {
         youtube.answer("TVHTML5_SIMPLY", status: "UNPLAYABLE", reason: "This video is unavailable")
         youtube.answer("MWEB", status: "LOGIN_REQUIRED", reason: "Sign in to confirm your age")
         let outcome = await youtube.extractor(cipher: true).extract(videoId: video, selection: .playback(maxKbps: .max), skip: [])
-        guard case .exhausted(let permanent, _, _, _) = outcome else { return XCTFail("\(outcome)") }
+        guard case .exhausted(let permanent, _, _, _, _) = outcome else { return XCTFail("\(outcome)") }
         XCTAssertEqual(permanent, .ageRestricted)
         XCTAssertEqual(Set(youtube.playerRequests.map(\.client)), ["VISIONOS", "ANDROID_VR", "WEB_REMIX", "TVHTML5_SIMPLY", "MWEB"])
     }
@@ -144,11 +144,11 @@ final class ClientCatalogWalkTests: XCTestCase {
         youtube.answer("VISIONOS", fixture: "player_visionos_unavailable.json")
         youtube.answer("ANDROID_VR", status: "ERROR", reason: "This video is unavailable")
         var outcome = await youtube.extractor(catalog: [.visionOS, .androidVR]).extract(videoId: video, selection: .playback(maxKbps: .max), skip: [])
-        guard case .exhausted(.removed?, false, _, _) = outcome else { return XCTFail("\(outcome)") }
+        guard case .exhausted(.removed?, false, _, _, _) = outcome else { return XCTFail("\(outcome)") }
 
         youtube.answer("ANDROID_VR", status: "UNPLAYABLE", reason: "Something else")
         outcome = await youtube.extractor(catalog: [.visionOS, .androidVR]).extract(videoId: video, selection: .playback(maxKbps: .max), skip: [])
-        guard case .exhausted(nil, _, _, _) = outcome else { return XCTFail("\(outcome)") }
+        guard case .exhausted(nil, _, _, _, _) = outcome else { return XCTFail("\(outcome)") }
     }
 
     /// Once per walk: a burned visitor id is replaced and the same client asked again.

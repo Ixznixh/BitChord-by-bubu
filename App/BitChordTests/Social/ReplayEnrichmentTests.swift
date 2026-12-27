@@ -244,4 +244,40 @@ final class ReplayEnrichmentTests: XCTestCase {
         XCTAssertNotNil(app.replayFacts.cardProvider, "artist search is connected")
         XCTAssertNotNil(app.replayFacts.tagProvider, "the genre search is connected")
     }
+
+    func testShouldDrainFalseDefersBackgroundLookupsUntilAllowed() async {
+        var allowed = false
+        let calls = Calls()
+        var found = bareSong()
+        found.albumName = "Deferred Album"
+        let facts = ReplayArtistFacts(store: JSONFileStore(directory: makeTemporaryDirectory(self)), genresEnabled: false)
+        let stats = ReplayListeningStats(store: JSONFileStore(directory: makeTemporaryDirectory(self)), facts: facts)
+        let enrichment = ReplayEnrichment(
+            stats: stats,
+            facts: facts,
+            spacing: .zero,
+            trackLinks: { videoId in
+                calls.add(videoId)
+                return found
+            },
+            searchArtist: { name in
+                ReplayArtistCard(title: name, imageUrl: "https://example.test/face.jpg", browseId: "UCband")
+            },
+            genres: { _ in [] },
+            shouldDrain: { allowed }
+        )
+        stats.record(bareSong(), playedMs: 60_000, countsAsPlay: true)
+        _ = enrichment.enriched(bareSong())
+        enrichment.drainArtistsIfNeeded()
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(calls.all.isEmpty, "trackLinks deferred while shouldDrain is false")
+        XCTAssertFalse(facts.pendingArtists.isEmpty, "artist lookup deferred while shouldDrain is false")
+
+        allowed = true
+        _ = enrichment.enriched(bareSong())
+        enrichment.drainArtistsIfNeeded()
+        await waitUntil("deferred lookups run once allowed") {
+            calls.all == [self.id] && facts.replayBrowseId(for: "Some Band") == "UCband"
+        }
+    }
 }

@@ -83,12 +83,14 @@ final class HTTPRangeReader: EmbeddedArt.Reader, @unchecked Sendable {
     func read(offset: Int64, length: Int) -> Data {
         guard length > 0, offset >= 0 else { return Data() }
         var request = URLRequest(url: url)
+        request.timeoutInterval = 10
         request.setValue("bytes=\(offset)-\(offset + Int64(length) - 1)", forHTTPHeaderField: "Range")
         if let credentials, let host = url.host, credentials.shouldAuthorize(requestHost: host),
            let auth = credentials.authHeader
         {
             request.setValue(auth, forHTTPHeaderField: "Authorization")
         }
+        let lock = NSLock()
         var result = Data()
         let semaphore = DispatchSemaphore(value: 0)
         let task = session.dataTask(with: request) { data, response, _ in
@@ -101,11 +103,15 @@ final class HTTPRangeReader: EmbeddedArt.Reader, @unchecked Sendable {
             }
             // Bounded either way: a 200 answer carries the whole file, and
             // only the requested window is ever kept.
-            result = Data((data ?? Data()).prefix(length))
+            let slice = Data((data ?? Data()).prefix(length))
+            lock.withLock { result = slice }
         }
         task.resume()
-        semaphore.wait()
-        return result
+        if semaphore.wait(timeout: .now() + 12) == .timedOut {
+            task.cancel()
+            return Data()
+        }
+        return lock.withLock { result }
     }
 
     func close() {}
