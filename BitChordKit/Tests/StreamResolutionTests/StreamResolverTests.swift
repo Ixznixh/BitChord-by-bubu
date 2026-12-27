@@ -1,3 +1,4 @@
+import BitChordCore
 import Foundation
 import XCTest
 @testable import StreamResolution
