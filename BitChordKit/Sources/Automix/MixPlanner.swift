@@ -156,30 +156,51 @@ public enum MixPlanner {
         return grid
     }
 
-    private static func energyAt(_ a: TrackAnalysis, grid: MixGrid?, at t: Double) -> Double {
-        let curve = a.energyCurve
-        guard !curve.isEmpty else { return 0.5 }
-        let window = grid.map { $0.beatSec * 16 } ?? 4.0
-        func windowAt(_ k: Int) -> Double? {
-            let from = Double(k) * window
-            let to = from + window
-            var sum = 0.0
-            var count = 0
-            for sample in curve where sample.time >= from && sample.time < to {
-                sum += sample.energy
-                count += 1
+    private struct EnergyProfile {
+        let curve: [EnergySample]
+        let window: Double
+        let last: Int
+        let averages: [Double?]
+        let peak: Double
+
+        init(_ analysis: TrackAnalysis, grid: MixGrid?) {
+            let curve = analysis.energyCurve
+            self.curve = curve
+            let window = grid.map { $0.beatSec * 16 } ?? 4.0
+            self.window = window
+            guard !curve.isEmpty, window > 0, let lastTime = curve.last?.time, lastTime.isFinite else {
+                last = 0
+                averages = []
+                peak = 0
+                return
             }
-            return count > 0 ? sum / Double(count) : nil
+            let lastIndex = max(0, Int(lastTime / window))
+            var sums = [Double](repeating: 0, count: lastIndex + 1)
+            var counts = [Int](repeating: 0, count: lastIndex + 1)
+            for sample in curve where sample.time.isFinite && sample.time >= 0 {
+                let k = Int(floor(sample.time / window))
+                guard k >= 0 && k <= lastIndex else { continue }
+                sums[k] += sample.energy
+                counts[k] += 1
+            }
+            var averages = [Double?](repeating: nil, count: lastIndex + 1)
+            var maxAverage = 0.0
+            for k in 0...lastIndex where counts[k] > 0 {
+                let avg = sums[k] / Double(counts[k])
+                averages[k] = avg
+                if avg > maxAverage { maxAverage = avg }
+            }
+            last = lastIndex
+            self.averages = averages
+            peak = maxAverage
         }
-        let last = Int(curve[curve.count - 1].time / window)
-        var peak = 0.0
-        for k in 0...max(0, last) {
-            if let value = windowAt(k), value > peak { peak = value }
+
+        func value(at t: Double) -> Double {
+            guard !curve.isEmpty, peak > 0 else { return 0.5 }
+            let k = min(max(Int(floor(t / window)), 0), last)
+            let here = averages[k] ?? curve.min(by: { abs($0.time - t) < abs($1.time - t) })!.energy
+            return min(max(here / peak, 0), 1)
         }
-        guard peak > 0 else { return 0.5 }
-        let k = min(max(Int(floor(t / window)), 0), max(0, last))
-        let here = windowAt(k) ?? curve.min(by: { abs($0.time - t) < abs($1.time - t) })!.energy
-        return min(max(here / peak, 0), 1)
     }
 
     public static func soundStart(_ a: TrackAnalysis) -> Double? {
@@ -310,6 +331,7 @@ public enum MixPlanner {
         let inConf = haveAnalysis ? into.headBeats?.confidence : nil
         let outKey = camelot(out.key)
         let inKey = camelot(into.key)
+        let inEnergyProfile = haveAnalysis ? EnergyProfile(into, grid: inGrid) : nil
 
         let facts = PairFacts(
             haveAnalysis: haveAnalysis,
@@ -320,7 +342,7 @@ public enum MixPlanner {
                 && camelotScore(outKey!, inKey!) == 0,
             vocalClash: outSung > sungShareThreshold && inSung > sungShareThreshold,
             soft: haveAnalysis && ((outConf != nil && outConf! < softBeatConfidence) || (inConf != nil && inConf! < softBeatConfidence)),
-            strongEntry: haveAnalysis && energyAt(into, grid: inGrid, at: probeIn) >= strongEntry,
+            strongEntry: (inEnergyProfile?.value(at: probeIn) ?? 0) >= strongEntry,
             runwaySec: runwaySec,
             barsAvailable: barsAvailable,
             outId: input.outId,
@@ -406,16 +428,18 @@ public enum MixPlanner {
                     entries = [inAnchor]
                 }
 
+                let outEnergyProfile = EnergyProfile(out, grid: outGrid)
+                let entryEnergies = entries.map { inEnergyProfile?.value(at: $0) ?? 0.5 }
                 var bestX = exits[0]
                 var bestY = entries[0]
                 var bestScore = -Double.infinity
                 for x in exits {
                     let vOut = sungShare(out.vocalWindows, from: x, to: x + blendIn) ?? 0.0
-                    let outEnergy = energyAt(out, grid: outGrid, at: x)
+                    let outEnergy = outEnergyProfile.value(at: x)
                     let outDrift = min(1.0, abs(x - anchor) / scoreSpanSec)
-                    for y in entries {
+                    for (entryIndex, y) in entries.enumerated() {
                         let vIn = haveAnalysis ? (sungShare(into.vocalWindows, from: y, to: y + inSpan) ?? 0.0) : 0.0
-                        let inEnergy = energyAt(into, grid: inGrid, at: y)
+                        let inEnergy = entryEnergies[entryIndex]
                         let inDrift = min(1.0, abs(y - inAnchor) / scoreSpanSec)
                         let energyMatch: Double = 0.6 * (1.0 - abs(outEnergy - inEnergy))
                         let score: Double = energyMatch - 0.25 * outDrift - 0.15 * inDrift - 0.4 * vOut * vIn
@@ -541,6 +565,15 @@ public enum MixPlanner {
             exportedOutBPM = 0
             exportedInBPM = 0
         }
+        let incomingFilterCurve: [TransitionFilterPoint]
+        let outgoingFilterCurve: [TransitionFilterPoint]
+        if style.id == .filterHandover {
+            incomingFilterCurve = filterCurve(for: style.into)
+            outgoingFilterCurve = filterCurve(for: style.out)
+        } else {
+            incomingFilterCurve = []
+            outgoingFilterCurve = []
+        }
         return TransitionPlan(
             markerVisible: style.id != .seam,
             reason: plan.describe,
@@ -561,7 +594,25 @@ public enum MixPlanner {
             echoSeconds: echo,
             mixStyle: style.id.rawValue,
             mixStyleName: style.name,
-            inStartFraction: style.inStartsAt
+            inStartFraction: style.inStartsAt,
+            incomingFilterCurve: incomingFilterCurve,
+            outgoingFilterCurve: outgoingFilterCurve
         )
+    }
+
+    private static func filterCurve(for lanes: [MixLane: [MixKey]]) -> [TransitionFilterPoint] {
+        let lpKeys = lanes[.lp]
+        let hpKeys = lanes[.hp]
+        var stops = Set<Double>()
+        lpKeys?.forEach { stops.insert($0.at) }
+        hpKeys?.forEach { stops.insert($0.at) }
+        guard !stops.isEmpty else { return [] }
+        return stops.sorted().map { progress in
+            TransitionFilterPoint(
+                progress: progress,
+                lowPassHz: MixStyles.laneValue(.lp, keys: lpKeys, at: progress),
+                highPassHz: MixStyles.laneValue(.hp, keys: hpKeys, at: progress)
+            )
+        }
     }
 }

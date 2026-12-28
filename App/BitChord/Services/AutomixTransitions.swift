@@ -145,6 +145,31 @@ final class AutomixTransitionPlanner: TransitionPlanning {
         let style = MixStyleId.of(plan.mixStyle).map(MixStyles.style)
         let outgoingGain = style.map { gainCurve(for: $0, outgoing: true) } ?? .equalPowerFall
         let incomingGain = style.map { gainCurve(for: $0, outgoing: false) } ?? .equalPowerRise
+        let filters: TransitionFilterAutomation
+        if !plan.incomingFilterCurve.isEmpty || !plan.outgoingFilterCurve.isEmpty {
+            filters = .keyframes(
+                incoming: plan.incomingFilterCurve.map {
+                    TransitionFilterKeyframe(
+                        progress: $0.progress,
+                        cutoffs: TransitionFilterCutoffs(lowPassHz: Float($0.lowPassHz), highPassHz: Float($0.highPassHz))
+                    )
+                },
+                outgoing: plan.outgoingFilterCurve.map {
+                    TransitionFilterKeyframe(
+                        progress: $0.progress,
+                        cutoffs: TransitionFilterCutoffs(lowPassHz: Float($0.lowPassHz), highPassHz: Float($0.highPassHz))
+                    )
+                }
+            )
+        } else {
+            filters = .ride(TransitionFilterRide(
+                style: rideStyle(plan.transitionStyle),
+                bassSwap: plan.bassSwap,
+                bassSwapFraction: plan.bassSwapFraction,
+                filterSweep: plan.filterSweep,
+                vocalOverlap: plan.vocalOverlap
+            ))
+        }
         // `echoSeconds` and `inStartFraction` are carried on TransitionSpec so the engine contract
         // stays lossless; `usesV112MixPlanner` remains false until Playback applies echo-send DSP
         // and delayed incoming start automation.
@@ -155,13 +180,7 @@ final class AutomixTransitionPlanner: TransitionPlanning {
             incomingRate: plan.incomingPlaybackRate,
             outgoingGain: outgoingGain,
             incomingGain: incomingGain,
-            filters: .ride(TransitionFilterRide(
-                style: rideStyle(plan.transitionStyle),
-                bassSwap: plan.bassSwap,
-                bassSwapFraction: plan.bassSwapFraction,
-                filterSweep: plan.filterSweep,
-                vocalOverlap: plan.vocalOverlap
-            )),
+            filters: filters,
             markerVisible: markable,
             echoSeconds: plan.echoSeconds,
             inStartFraction: plan.inStartFraction

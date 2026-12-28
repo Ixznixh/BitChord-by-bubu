@@ -69,6 +69,20 @@ public enum TransitionStyle: String, Sendable, Equatable, CaseIterable {
     case djFilter
 }
 
+/// One filter cutoff keyframe (blend progress 0...1, Hz) carried from a `MixStyle` lane onto
+/// ``TransitionPlan`` so styles such as `filter-handover` keep exact per-deck curves.
+public struct TransitionFilterPoint: Sendable, Equatable {
+    public var progress: Double
+    public var lowPassHz: Double
+    public var highPassHz: Double
+
+    public init(progress: Double, lowPassHz: Double = 20_000, highPassHz: Double = 20) {
+        self.progress = progress
+        self.lowPassHz = lowPassHz
+        self.highPassHz = highPassHz
+    }
+}
+
 /// The planned transition for one pair of tracks, in outgoing-track timeline seconds.
 ///
 /// A plan is produced on every tick; ``shouldStart`` is what says the playhead has actually
@@ -128,6 +142,9 @@ public struct TransitionPlan: Sendable, Equatable {
     public var mixStyle: String
     public var mixStyleName: String
     public var inStartFraction: Double
+    /// Explicit per-deck filter curves for styles whose lanes do not reduce to `filterSweep`.
+    public var incomingFilterCurve: [TransitionFilterPoint]
+    public var outgoingFilterCurve: [TransitionFilterPoint]
 
     public init(
         shouldStart: Bool = false,
@@ -158,7 +175,9 @@ public struct TransitionPlan: Sendable, Equatable {
         echoSeconds: Double = 0,
         mixStyle: String = "",
         mixStyleName: String = "",
-        inStartFraction: Double = 0
+        inStartFraction: Double = 0,
+        incomingFilterCurve: [TransitionFilterPoint] = [],
+        outgoingFilterCurve: [TransitionFilterPoint] = []
     ) {
         self.shouldStart = shouldStart
         self.markerVisible = markerVisible
@@ -189,6 +208,8 @@ public struct TransitionPlan: Sendable, Equatable {
         self.mixStyle = mixStyle
         self.mixStyleName = mixStyleName
         self.inStartFraction = inStartFraction
+        self.incomingFilterCurve = incomingFilterCurve
+        self.outgoingFilterCurve = outgoingFilterCurve
     }
 
     /// Convenience for an engine that schedules in milliseconds.

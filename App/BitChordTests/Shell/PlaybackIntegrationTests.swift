@@ -170,6 +170,42 @@ final class AutomixPlannerWiringTests: XCTestCase {
         XCTAssertTrue(spec.isRealMix)
     }
 
+    func testFilterHandoverCarriesBothStyleFilterLanesIntoTransitionSpec() throws {
+        let style = MixStyles.style(.filterHandover)
+        let mixPlan = MixPlan(
+            style: style,
+            decision: MixDecision(style: style, selected: .filterHandover, strategy: "phrase", why: "test"),
+            facts: PairFacts(
+                haveAnalysis: true, outGrid: true, beatLocked: false, keysClash: false, vocalClash: false,
+                soft: false, strongEntry: false, runwaySec: 20, barsAvailable: 8, outId: "a", inId: "b"
+            ),
+            mixOutSec: 180,
+            mixInSec: 0,
+            inStartDelaySec: 0,
+            durationSec: 16,
+            rate: 1,
+            bars: 8,
+            beatSec: 0.5,
+            bassSwapAt: 0.5,
+            outBpm: 120,
+            inBpm: 90
+        )
+        var plan = MixPlanner.toTransitionPlan(mixPlan)
+        // Even with filterSweep zeroed, explicit filter curves must drive the spec.
+        plan.filterSweep = 0
+        let spec = try XCTUnwrap(AutomixTransitionPlanner.spec(for: plan, currentState: .analysed, nextState: .analysed))
+        guard case .keyframes = spec.filters else {
+            return XCTFail("expected keyframe filter automation for filter-handover, got \(spec.filters)")
+        }
+        let start = spec.filters.cutoffs(at: 0)
+        let end = spec.filters.cutoffs(at: 1)
+        XCTAssertEqual(start.outgoing.highPassHz, 20, accuracy: 0.5)
+        XCTAssertEqual(end.outgoing.highPassHz, 1_800, accuracy: 1)
+        XCTAssertEqual(start.incoming.lowPassHz, 350, accuracy: 1)
+        XCTAssertEqual(end.incoming.lowPassHz, 20_000, accuracy: 1)
+        XCTAssertTrue(spec.isRealMix)
+    }
+
     func testThePlannerIsWiredIntoTheEngineAndCarriesTheCueAndRate() async throws {
         // End to end through the real engine: Automix on, the planner answers with a cued,
         // stretched blend, and the incoming track opens at its cue.

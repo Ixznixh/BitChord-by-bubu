@@ -235,11 +235,11 @@ final class LyricTextLayout {
                     let maxX = min(box.maxX, row.right)
                     if rightToLeftText {
                         let from = clampedStart <= row.characters.lowerBound ? row.right : maxX
-                        let to = clampedEnd >= row.characters.upperBound ? row.left : minX
+                        let to = clampedEnd >= upperLimit ? row.left : minX
                         return (from, to)
                     } else {
                         let from = clampedStart <= row.characters.lowerBound ? row.left : minX
-                        let to = clampedEnd >= row.characters.upperBound ? row.right : maxX
+                        let to = clampedEnd >= upperLimit ? row.right : maxX
                         return (from, to)
                     }
                 }

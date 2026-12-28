@@ -359,15 +359,13 @@ public actor StreamResolver {
                     key.videoId, preferDolby: key.preferDolby,
                     generation: generation, routeGeneration: routeGen, successEpoch: walkSuccessEpoch
                 )
-                // Only cache when the session/preference generation still matches; still return
-                // the resolved stream to callers already awaiting this walk instead of failing
-                // them with CancellationError.
-                if generation == self.sessionGeneration {
+                // Only cache when both session/preference and route generations still match; still
+                // return the resolved stream to callers already awaiting this walk instead of
+                // failing them with CancellationError.
+                if generation == self.sessionGeneration && routeGen == self.routeGeneration {
                     self.remember(stream, for: key)
-                    if routeGen == self.routeGeneration {
-                        self.successEpoch += 1
-                        self.offlineUntil = nil
-                    }
+                    self.successEpoch += 1
+                    self.offlineUntil = nil
                     await self.networkBlock.recordServed()
                 }
                 result = .success(stream)
