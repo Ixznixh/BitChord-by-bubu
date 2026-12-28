@@ -268,14 +268,16 @@ public actor StreamResolver {
     /// Pays the cold costs before a track needs them: the visitor id, the player script and its
     /// evaluation, and (when a provider is set) BotGuard. Measured on Android, paying them on the
     /// play path put a cold track 15–20 s from first audio. Best-effort; failures are logged.
-    public func prewarm() async {
+    public func prewarm(includeCipher: Bool = true) async {
         guard (try? await networkBlock.waitForRecovery()) != nil else { return }
         let started = now()
         let visitor = await visitorData.visitorData()
-        await cipher?.prewarm()
-        if let poTokens, let visitor { await poTokens.prewarm(visitorData: visitor) }
+        if includeCipher {
+            await cipher?.prewarm()
+            if let poTokens, let visitor { await poTokens.prewarm(visitorData: visitor) }
+        }
         let ms = Int(now().timeIntervalSince(started) * 1000)
-        streamLog.debug("stream resolution warmed in \(ms)ms")
+        streamLog.debug("stream resolution warmed in \(ms)ms (cipher=\(includeCipher))")
     }
 
     /// The current player's `signatureTimestamp` (for `PlaybackHistoryTracker`), or nil.

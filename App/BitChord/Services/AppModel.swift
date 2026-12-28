@@ -467,9 +467,9 @@ final class AppModel {
     nonisolated static func streamConfiguration(ceiling: PlaybackQualityCeiling, network: (any NetworkStatusProviding)? = nil) -> StreamResolver.Configuration {
         var configuration = StreamResolver.Configuration()
         configuration.catalog = streamCatalog
-        // Start racing the fallback client after 250 ms so a refused signed-in web_remix probe
-        // doesn't stall cold starts for 1.5 s before trying visionOS.
-        configuration.hedgeDelay = 0.25
+        // Race the anonymous fallback (visionOS) almost immediately after signed-in web_remix so
+        // a refused web_remix probe doesn't stall cold starts.
+        configuration.hedgeDelay = 0.05
         // Slightly more headroom than the 6s default so slow 1-bar cellular probes still pass.
         configuration.probeTimeout = 8
         // NetworkStatus exposes interface, isExpensive, and isConstrained (no SSID/BSSID without
@@ -644,7 +644,10 @@ final class AppModel {
             _ = self.downloads
         }
         Task.detached(priority: .utility) { [streamResolver] in
-            await streamResolver.prewarm()
+            // Warm visitorData (~2 KB) at launch without eagerly downloading YouTube's ~3 MB
+            // player script while the user is tapping their first song; StreamCipherSolver still
+            // loads it lazily if a cipher-tier client is ever needed.
+            await streamResolver.prewarm(includeCipher: false)
         }
         let networkMonitor = self.network
         Task { [weak self] in
