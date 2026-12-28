@@ -102,11 +102,14 @@ final class StreamStubServer: @unchecked Sendable {
     }()
 }
 
-final class StreamStubProtocol: URLProtocol {
+final class StreamStubProtocol: URLProtocol, @unchecked Sendable {
     static let tokenHeader = "X-Stream-Stub-Token"
     private static let lock = NSLock()
+    private static let workQueue = DispatchQueue(label: "StreamStubProtocol.work", attributes: .concurrent)
     private static var servers: [String: StreamStubServer] = [:]
+    private let stopLock = NSLock()
     private var stopped = false
+    private var isStopped: Bool { stopLock.withLock { stopped } }
 
     static func register(_ server: StreamStubServer) {
         lock.withLock { servers[server.token] = server }
@@ -116,33 +119,42 @@ final class StreamStubProtocol: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        let token = request.value(forHTTPHeaderField: Self.tokenHeader) ?? ""
+        let req = request
+        let token = req.value(forHTTPHeaderField: Self.tokenHeader) ?? ""
         guard let server = Self.lock.withLock({ Self.servers[token] }) else {
             client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
             return
         }
-        let recorded = StreamStubRequest(request: request, body: Self.body(of: request))
-        let response = server.respond(to: recorded)
-        if let error = response.error {
-            client?.urlProtocol(self, didFailWithError: error)
-            return
+        let body = Self.body(of: req)
+        // Dispatch off CFNetwork's shared protocol thread so a blocked stub handler in one
+        // concurrent request cannot deadlock another request in the same test.
+        Self.workQueue.async { [self] in
+            let recorded = StreamStubRequest(request: req, body: body)
+            let response = server.respond(to: recorded)
+            guard !self.isStopped else { return }
+            if let error = response.error {
+                self.client?.urlProtocol(self, didFailWithError: error)
+                return
+            }
+            var headers = response.headers
+            headers["Content-Length"] = headers["Content-Length"] ?? String(response.body.count)
+            let http = HTTPURLResponse(url: req.url!, statusCode: response.status, httpVersion: "HTTP/1.1", headerFields: headers)!
+            self.client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
+            if response.stallAfterHeaders { return }
+            // Delivered in slices so streaming readers see a stream, not one blob.
+            var offset = 0
+            while offset < response.body.count && !self.isStopped {
+                let end = min(offset + 4096, response.body.count)
+                self.client?.urlProtocol(self, didLoad: response.body.subdata(in: offset..<end))
+                offset = end
+            }
+            if !self.isStopped {
+                self.client?.urlProtocolDidFinishLoading(self)
+            }
         }
-        var headers = response.headers
-        headers["Content-Length"] = headers["Content-Length"] ?? String(response.body.count)
-        let http = HTTPURLResponse(url: request.url!, statusCode: response.status, httpVersion: "HTTP/1.1", headerFields: headers)!
-        client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
-        if response.stallAfterHeaders { return }
-        // Delivered in slices so streaming readers see a stream, not one blob.
-        var offset = 0
-        while offset < response.body.count && !stopped {
-            let end = min(offset + 4096, response.body.count)
-            client?.urlProtocol(self, didLoad: response.body.subdata(in: offset..<end))
-            offset = end
-        }
-        client?.urlProtocolDidFinishLoading(self)
     }
 
-    override func stopLoading() { stopped = true }
+    override func stopLoading() { stopLock.withLock { stopped = true } }
 
     private static func body(of request: URLRequest) -> Data? {
         if let body = request.httpBody { return body }
