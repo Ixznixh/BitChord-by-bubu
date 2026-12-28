@@ -157,6 +157,22 @@ final class MixPlannerTests: XCTestCase {
         XCTAssertEqual(p.mixInSec, 1.25, accuracy: 1e-6)
     }
 
+    func testTailOnlyDownbeatsDoNotPushIncomingCueIntoClosingPortion() throws {
+        let clear = [sung(0, sec: 240, level: 0)]
+        let out = analysis(bpm: 120.0, vocals: clear)
+        var tailOnly = analysis(bpm: 120.0, vocals: clear)
+        tailOnly.headBeats = nil
+        tailOnly.firstBeat = 0
+        tailOnly.downbeats = [182.5, 184.5]
+
+        let inGrid = try XCTUnwrap(MixPlanner.gridFor(tailOnly, outgoing: false))
+        XCTAssertEqual(inGrid.downbeatSec, 0.5, accuracy: 1e-6)
+
+        let p = makePlan(out, tailOnly)
+        XCTAssertLessThan(p.mixInSec, 30.0)
+        XCTAssertEqual(p.mixInSec, 0.5, accuracy: 1e-6)
+    }
+
     func testPhraseSoftLandingSeamVocalsAndEarliest() {
         let phrased = makePlan(analysis(), analysis(bpm: 90))
         XCTAssertEqual(phrased.decision.strategy, "phrase")

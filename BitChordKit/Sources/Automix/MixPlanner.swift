@@ -140,15 +140,34 @@ public enum MixPlanner {
         return MixGrid(beatSec: 60.0 / side.bpm, downbeatSec: downbeat, bpm: side.bpm, confidence: mapConfidence(side.confidence))
     }
 
-    private static func wholeGrid(_ a: TrackAnalysis) -> MixGrid? {
+    private static func wholeGrid(_ a: TrackAnalysis, outgoing: Bool) -> MixGrid? {
         guard a.bpm > 0, a.beatInterval > 0 else { return nil }
-        let downbeat = a.downbeats.first ?? a.firstBeat
+        let barSec = a.beatInterval * Double(MixGrid.beatsPerBar)
+        let downbeat: Double
+        if outgoing {
+            downbeat = a.downbeats.first ?? a.firstBeat
+        } else {
+            // Tail-only downbeats (when the head model failed) must never act as the incoming cue
+            // floor; prefer an opening downbeat or firstBeat, otherwise project the phase back into
+            // the opening bar.
+            let openingLimit = a.duration > 0 ? min(BeatTracker.windowSeconds, a.duration * 0.5) : BeatTracker.windowSeconds
+            if let first = a.downbeats.first, first.isFinite, first >= 0, first <= openingLimit {
+                downbeat = first
+            } else if a.firstBeat.isFinite, a.firstBeat > 0, a.firstBeat <= openingLimit {
+                downbeat = a.firstBeat
+            } else if let first = a.downbeats.first, first.isFinite, first >= 0, barSec > 0 {
+                let phase = first.truncatingRemainder(dividingBy: barSec)
+                downbeat = phase >= 0 ? phase : phase + barSec
+            } else {
+                downbeat = a.firstBeat.isFinite && a.firstBeat >= 0 ? a.firstBeat : 0
+            }
+        }
         return MixGrid(beatSec: a.beatInterval, downbeatSec: downbeat, bpm: 60.0 / a.beatInterval, confidence: mapConfidence(a.beatConfidence))
     }
 
     public static func gridFor(_ a: TrackAnalysis, outgoing: Bool) -> MixGrid? {
         guard a.isUsable else { return nil }
-        return gridOf(outgoing ? a.tailBeats : a.headBeats) ?? wholeGrid(a)
+        return gridOf(outgoing ? a.tailBeats : a.headBeats) ?? wholeGrid(a, outgoing: outgoing)
     }
 
     private static func usableGrid(_ a: TrackAnalysis, outgoing: Bool) -> MixGrid? {

@@ -733,7 +733,7 @@ public final class TrackAnalyzer: @unchecked Sendable {
             offset = end
         }
         guard !values.isEmpty else { return nil }
-        return CurveWindow(startTime: startTime, frameRate: frameRate, values: values)
+        return CurveWindow(startTime: startTime, frameRate: sampleRate / Double(hop), values: values)
     }
 
     private static func beatSide(_ grid: BeatTracker.Grid?) -> BeatSide? {
