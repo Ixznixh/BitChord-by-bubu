@@ -76,7 +76,10 @@ final class PlayerClientRangeTests: XCTestCase {
         XCTAssertEqual(StreamClientProfile.visionOS.mediaHeaders["User-Agent"], StreamPlayerClient.visionOSUserAgent)
         XCTAssertEqual(StreamClientProfile.androidVR.mediaHeaders, StreamPlayerClient.androidVR.mediaHeaders)
         XCTAssertEqual(StreamClientProfile.webRemix.mediaHeaders["Origin"], "https://music.youtube.com")
-        XCTAssertEqual(StreamClientProfile.defaultCatalog.map(\.id), ["visionos", "web_embedded", "android_vr", "web_remix", "tv_simply", "mweb"])
+        XCTAssertEqual(
+            StreamClientProfile.defaultCatalog.map(\.id),
+            ["visionos", "web_embedded", "android_vr", "visionos_safari", "visionos_0_1", "android_vr_legacy", "web_remix", "tv_simply", "mweb"]
+        )
         XCTAssertEqual(StreamClientProfile.webEmbedded.mediaHeaders["Origin"], "https://www.youtube.com")
     }
 }

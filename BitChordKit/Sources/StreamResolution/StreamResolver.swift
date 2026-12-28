@@ -84,11 +84,15 @@ public actor StreamResolver {
     private var lastNetworkKey: String?
     private var lastOnlineRoute: String?
     private var offlineUntil: Date?
+    private var tokenlessRetryAfter: Date?
 
     /// Enough for the queue in hand; this is a latency cache, not a store.
     static let maxRemembered = 32
     /// Short pause after an actual offline error so dead spots don't trigger a resolve storm.
     static let offlineCooldown: TimeInterval = 3
+    /// Cooldown after fresh service-worker visitors also fail probes (matches InnerTubeX TokenlessVisitors).
+    static let tokenlessVisitorRetryDelay: TimeInterval = 5 * 60
+    static let tokenlessVisitorMaxAttempts = 2
 
     /// - Parameters:
     ///   - session: every request (player, probe, cipher, visitor id) goes through it.
@@ -314,7 +318,7 @@ public actor StreamResolver {
             case .networkBlocked(let error): throw error
             case .found(let found):
                 offered = true
-                let verdict = await probe.probe(found.url, headers: found.headers)
+                let verdict = await probe.probe(found.url, headers: found.headers, videoId: videoId)
                 if verdict == .ok && (found.expiresAt.map { $0 > now() } ?? true) {
                     await extractor.noteProbe(profileId: found.profileId, ok: true)
                     let stream = found.resolved
@@ -417,6 +421,7 @@ public actor StreamResolver {
         // A stream was offered at some point in this walk; a later "permanent" answer from
         // another client then describes that client, not the track.
         var sawStream = false
+        var sawProbeRefusal = false
         // The embedded player's URL, refused at first: waited out only if no other client can play
         // the track (see `waitOut`).
         var warmingUp: ExtractedStream?
@@ -425,7 +430,7 @@ public actor StreamResolver {
             case .networkBlocked(let error): throw error
             case .found(let found):
                 sawStream = true
-                let verdict = await probe.probe(found.url, headers: found.headers)
+                let verdict = await probe.probe(found.url, headers: found.headers, videoId: videoId)
                 // The embedded player's URLs answer 403 for the first few seconds after they are
                 // minted, then serve the whole file (measured 2026-09-26: 403 at +2 s and +4 s, 206
                 // from +6 s). Rather than sleep through that on the play path, the walk asks the
@@ -443,6 +448,7 @@ public actor StreamResolver {
                 }
                 let ms = Int(now().timeIntervalSince(started) * 1000)
                 if verdict == .ok && (found.expiresAt.map { $0 > now() } ?? true) {
+                    tokenlessRetryAfter = nil
                     await extractor.noteProbe(profileId: found.profileId, ok: true)
                     streamLog.debug("resolved \(videoId, privacy: .public) via \(found.profileId, privacy: .public) itag \(found.itag) @ \(found.kbps)kbps in \(ms)ms")
                     TrackLog.d(Self.logCategory, "YouTube: \(found.profileId) itag \(found.itag) @ \(found.kbps) kbps, probed, in \(ms)ms", about: videoId)
@@ -451,13 +457,23 @@ public actor StreamResolver {
                 streamLog.warning("\(found.profileId, privacy: .public) minted an unusable URL for \(videoId, privacy: .public): \(String(describing: verdict), privacy: .public)")
                 TrackLog.w(Self.logCategory, "YouTube: \(found.profileId)'s URL failed its probe (\(verdict)) at \(ms)ms; next client", about: videoId)
                 // An unreachable probe (timeout, dropped connection) says nothing about the client.
-                if verdict == .refused { await extractor.noteProbe(profileId: found.profileId, ok: false) }
+                if verdict == .refused {
+                    sawProbeRefusal = true
+                    await extractor.noteProbe(profileId: found.profileId, ok: false)
+                }
                 skip.insert(found.profileId)
             case .exhausted(let permanent, _, let detail, let unavailable, let offline):
                 if offline, generation == sessionGeneration, routeGen == routeGeneration, walkSuccessEpoch == successEpoch {
                     offlineUntil = now().addingTimeInterval(Self.offlineCooldown)
                 }
                 if let warmingUp, let stream = await waitOut(warmingUp, videoId: videoId, started: started) {
+                    return stream
+                }
+                if !offline, permanent == nil, sawProbeRefusal,
+                   let stream = try await retryWithFreshTokenlessVisitor(
+                       videoId: videoId, selection: selection, started: started,
+                       generation: generation, routeGen: routeGen
+                   ) {
                     return stream
                 }
                 // A track's own reason (an age gate, a private video) says nothing about the network.
@@ -481,7 +497,59 @@ public actor StreamResolver {
             }
         }
         if let warmingUp, let stream = await waitOut(warmingUp, videoId: videoId, started: started) { return stream }
+        if sawProbeRefusal,
+           let stream = try await retryWithFreshTokenlessVisitor(
+               videoId: videoId, selection: selection, started: started,
+               generation: generation, routeGen: routeGen
+           ) {
+            return stream
+        }
         throw StreamResolutionError.noPlayableStream(detail: "every client's URL was refused")
+    }
+
+    /// About 1 in 4 anonymous visitor IDs is assigned to a bucket YouTube refuses on tokenless
+    /// clients (either HTTP 400 or 403 past 1 MiB). When probes come back refused across the
+    /// catalog, rotate to fresh `sw.js_data` visitors and give tokenless clients a clean hearing.
+    private func retryWithFreshTokenlessVisitor(
+        videoId: String, selection: StreamSelection, started: Date, generation: Int, routeGen: Int
+    ) async throws -> ResolvedYouTubeStream? {
+        guard generation == sessionGeneration, routeGen == routeGeneration else { return nil }
+        if let until = tokenlessRetryAfter, now() < until { return nil }
+        let tokenlessProfiles = configuration.catalog.filter { !$0.sendsAuth && !$0.embedsPage }
+        guard !tokenlessProfiles.isEmpty else { return nil }
+        var previous = await visitorData.current
+        var rotated = false
+        for attempt in 1...Self.tokenlessVisitorMaxAttempts {
+            guard generation == sessionGeneration, routeGen == routeGeneration else { return nil }
+            guard let fresh = await visitorData.replaceRefusedVisitor(previous: previous) else { break }
+            rotated = true
+            previous = fresh
+            await extractor.onNetworkChanged()
+            TrackLog.d(Self.logCategory, "YouTube: rotated anonymous visitor id (try \(attempt)/\(Self.tokenlessVisitorMaxAttempts)) after probe refusals", about: videoId)
+            for profile in tokenlessProfiles {
+                guard generation == sessionGeneration, routeGen == routeGeneration else { return nil }
+                switch await extractor.extract(videoId: videoId, selection: selection, skip: [], onlyProfile: profile.id) {
+                case .networkBlocked(let error):
+                    throw error
+                case .found(let found):
+                    let verdict = await probe.probe(found.url, headers: found.headers, videoId: videoId)
+                    if verdict == .ok && (found.expiresAt.map { $0 > now() } ?? true) {
+                        tokenlessRetryAfter = nil
+                        await extractor.noteProbe(profileId: found.profileId, ok: true)
+                        let ms = Int(now().timeIntervalSince(started) * 1000)
+                        TrackLog.d(Self.logCategory, "YouTube: \(found.profileId) recovered with fresh visitor id, itag \(found.itag) @ \(found.kbps) kbps, in \(ms)ms", about: videoId)
+                        return found.resolved
+                    }
+                    if verdict == .refused { await extractor.noteProbe(profileId: found.profileId, ok: false) }
+                case .exhausted(_, _, _, _, let offline):
+                    if offline { return nil }
+                }
+            }
+        }
+        if rotated {
+            tokenlessRetryAfter = now().addingTimeInterval(Self.tokenlessVisitorRetryDelay)
+        }
+        return nil
     }
 
     private enum HedgeEvent: Sendable {
@@ -501,7 +569,7 @@ public actor StreamResolver {
         let attempt: @Sendable (String) async -> HedgeEvent = { profile in
             let outcome = await extractor.extract(videoId: videoId, selection: selection, skip: [], onlyProfile: profile)
             guard case .found(let found) = outcome, !Task.isCancelled else { return .attempt(nil) }
-            let verdict = await probe.probe(found.url, headers: found.headers)
+            let verdict = await probe.probe(found.url, headers: found.headers, videoId: videoId)
             guard verdict == .ok, !Task.isCancelled,
                   found.expiresAt.map({ $0 > now() }) ?? true else { return .attempt(nil) }
             await extractor.noteProbe(profileId: found.profileId, ok: true)
@@ -548,7 +616,7 @@ public actor StreamResolver {
             + "\(Self.embeddedWarmUpRetries) × \(Self.embeddedWarmUpInterval) s)", about: videoId)
         for attempt in 0...Self.embeddedWarmUpRetries {
             if attempt > 0 { try? await Task.sleep(for: .seconds(Self.embeddedWarmUpInterval)) }
-            let verdict = await probe.probe(found.url, headers: found.headers)
+            let verdict = await probe.probe(found.url, headers: found.headers, videoId: videoId)
             // Only a refusal is the warm-up; anything else is the network, and waiting won't help.
             guard verdict == .ok, found.expiresAt.map({ $0 > now() }) ?? true else {
                 if verdict == .refused { continue } else { return nil }

@@ -291,7 +291,10 @@ final class AppModel {
         streamResolver = StreamResolver.standard(
             session: BitChordHTTP.session,
             configuration: Self.streamConfiguration(ceiling: ceiling, network: network),
-            poTokens: WebViewPoTokenProvider(),
+            // Standalone WEB_BOTGUARD tokens are refused by YouTube's media servers (googlevideo
+            // 403s every URL carrying one), and spinning up WebView BotGuard stalled cold starts
+            // by 1-2.4 s before falling through.
+            poTokens: nil,
             auth: InnerTubeStreamAuth(client: innerTube)
         )
         youTubeStreams = YouTubeStreamResolving(resolver: streamResolver)
