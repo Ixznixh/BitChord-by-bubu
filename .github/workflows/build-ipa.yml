@@ -8,12 +8,12 @@ on:
       runner:
         description: 'GitHub-hosted macOS runner label'
         required: false
-        default: 'macos-15-intel'
+        default: 'macos-26-intel'
         type: string
       developer_dir:
         description: 'Xcode DEVELOPER_DIR path'
         required: false
-        default: '/Applications/Xcode_26.3.app/Contents/Developer'
+        default: '/Applications/Xcode_26.6.app/Contents/Developer'
         type: string
   workflow_call:
 
@@ -25,12 +25,12 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  DEVELOPER_DIR: ${{ inputs.developer_dir || '/Applications/Xcode_26.3.app/Contents/Developer' }}
+  DEVELOPER_DIR: ${{ inputs.developer_dir || '/Applications/Xcode_26.6.app/Contents/Developer' }}
 
 jobs:
   build-ipa:
     name: Build unsigned IPA
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
