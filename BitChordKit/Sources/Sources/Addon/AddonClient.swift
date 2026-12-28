@@ -269,16 +269,20 @@ final class AddonClient: @unchecked Sendable {
     /// busy addon); `Retry-After` is believed, otherwise the wait doubles, both capped.
     private func body(_ url: URL) async throws -> Data {
         var attempt = 0
-        var totalCooldownWait: TimeInterval = 0
+        let waitDeadline = ContinuousClock.now + .seconds(Self.maxCallWait)
         while true {
             while true {
                 let wait = quietLock.withLock { quietUntil.timeIntervalSinceNow }
                 guard wait > 0 else { break }
-                if totalCooldownWait + wait > Self.maxCallWait {
+                if wait > Self.maxCallWait {
                     throw AddonError.unavailable("This addon is rate limiting BitChord")
                 }
-                totalCooldownWait += wait
-                try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                let remaining = ContinuousClock.now.duration(to: waitDeadline)
+                let waitDuration = Duration.nanoseconds(Int64((wait * 1_000_000_000).rounded(.up)))
+                if waitDuration > remaining {
+                    throw AddonError.unavailable("This addon is rate limiting BitChord")
+                }
+                try await Task.sleep(for: waitDuration)
             }
 
             var request = URLRequest(url: url)

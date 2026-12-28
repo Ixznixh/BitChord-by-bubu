@@ -331,4 +331,97 @@ final class ReplayEnrichmentTests: XCTestCase {
         XCTAssertEqual(lookedUp.all, ["Artist One", "Artist Two"])
         XCTAssertTrue(facts.pendingArtists.isEmpty)
     }
+
+    func testResolvePendingReinsertsArtistWhenGateClosesBeforeCardRequest() async {
+        final class Gate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: Bool
+            init(_ value: Bool) { self.value = value }
+            func get() -> Bool { lock.withLock { value } }
+            func set(_ next: Bool) { lock.withLock { value = next } }
+        }
+        let gate = Gate(true)
+        let cardCalls = Calls()
+        let facts = ReplayArtistFacts(store: JSONFileStore(directory: makeTemporaryDirectory(self)), genresEnabled: false)
+        let stats = ReplayListeningStats(store: JSONFileStore(directory: makeTemporaryDirectory(self)), facts: facts)
+        let enrichment = ReplayEnrichment(
+            stats: stats,
+            facts: facts,
+            spacing: .milliseconds(500),
+            trackLinks: { _ in throw URLError(.notConnectedToInternet) },
+            searchArtist: { name in
+                cardCalls.add(name)
+                return ReplayArtistCard(title: name, imageUrl: "https://example.test/face.jpg", browseId: "UC-\(name)")
+            },
+            genres: { _ in [] },
+            shouldDrain: { gate.get() }
+        )
+        stats.record(bareSong("aaaaaaaaaaa", artist: "Artist One"), playedMs: 60_000, countsAsPlay: true)
+        XCTAssertEqual(facts.pendingArtists, ["Artist One"])
+
+        enrichment.drainArtistsIfNeeded()
+        await waitUntil("artist dequeued during spacing wait") {
+            facts.pendingArtists.isEmpty
+        }
+        gate.set(false)
+        await waitUntil("artist reinserted before card request") {
+            facts.pendingArtists == ["Artist One"]
+        }
+        XCTAssertTrue(cardCalls.all.isEmpty, "card request must not start after gate closes during spacing")
+
+        gate.set(true)
+        enrichment.drainArtistsIfNeeded()
+        await waitUntil("artist completes after gate reopens") {
+            facts.replayBrowseId(for: "Artist One") == "UC-Artist One" && facts.pendingArtists.isEmpty
+        }
+        XCTAssertEqual(cardCalls.all, ["Artist One"])
+    }
+
+    func testResolvePendingReinsertsArtistBeforeTagRequestWithoutRepeatingCardMiss() async {
+        final class Gate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: Bool
+            init(_ value: Bool) { self.value = value }
+            func get() -> Bool { lock.withLock { value } }
+            func set(_ next: Bool) { lock.withLock { value = next } }
+        }
+        let gate = Gate(true)
+        let cardCalls = Calls()
+        let tagCalls = Calls()
+        let facts = ReplayArtistFacts(store: JSONFileStore(directory: makeTemporaryDirectory(self)), genresEnabled: true)
+        let stats = ReplayListeningStats(store: JSONFileStore(directory: makeTemporaryDirectory(self)), facts: facts)
+        let enrichment = ReplayEnrichment(
+            stats: stats,
+            facts: facts,
+            spacing: .zero,
+            trackLinks: { _ in throw URLError(.notConnectedToInternet) },
+            searchArtist: { name in
+                cardCalls.add(name)
+                gate.set(false)
+                return nil
+            },
+            genres: { name in
+                tagCalls.add(name)
+                return ["Indie"]
+            },
+            shouldDrain: { gate.get() }
+        )
+        stats.record(bareSong("aaaaaaaaaaa", artist: "Missing Artist"), playedMs: 60_000, countsAsPlay: true)
+        XCTAssertEqual(facts.pendingArtists, ["Missing Artist"])
+
+        enrichment.drainArtistsIfNeeded()
+        await waitUntil("card miss reinserts artist before tag request") {
+            cardCalls.all == ["Missing Artist"] && facts.pendingArtists == ["Missing Artist"]
+        }
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(tagCalls.all.isEmpty, "tag request must not start after gate closes following card miss")
+
+        gate.set(true)
+        enrichment.drainArtistsIfNeeded()
+        await waitUntil("tag lookup completes after gate reopens") {
+            tagCalls.all == ["Missing Artist"] && facts.pendingArtists.isEmpty
+        }
+        XCTAssertEqual(cardCalls.all, ["Missing Artist"], "completed card miss must not be requested again on resume")
+        XCTAssertEqual(facts.replayGenres(for: "Missing Artist"), ["Indie"])
+    }
 }

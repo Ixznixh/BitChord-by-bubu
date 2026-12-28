@@ -1,6 +1,6 @@
 import AVFoundation
 import AudioCache
-import Automix
+@testable import Automix
 import BitChordCore
 import Foundation
 import Observation

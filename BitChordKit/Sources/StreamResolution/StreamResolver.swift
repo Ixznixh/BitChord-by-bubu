@@ -465,7 +465,7 @@ public actor StreamResolver {
                 if let permanent, !sawStream {
                     let signedIn = await auth?.streamAuthSession() != nil
                     let reason = permanent.message(signedIn: signedIn)
-                    guard generation == sessionGeneration else { throw CancellationError() }
+                    guard generation == sessionGeneration && routeGen == routeGeneration else { throw CancellationError() }
                     rememberUnplayable(videoId, reason: reason)
                     streamLog.warning("\(videoId, privacy: .public) is not playable: \(reason, privacy: .public); not asking again for \(Int(self.configuration.unplayableTTL / 60)) minutes")
                     throw StreamResolutionError.permanentlyUnplayable(reason: reason)
