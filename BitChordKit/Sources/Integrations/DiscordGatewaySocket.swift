@@ -148,6 +148,7 @@ public actor DiscordGatewaySocket {
     /// Discord refused the token (close code 4004). Terminal: the token is fixed for this socket's
     /// life, so nothing is redialled and presence pushes return at once. A new token needs a new socket.
     private var authenticationRejected = false
+    private var onAuthenticationRejected: (@Sendable () -> Void)?
     private var sessionReady = false
     /// Whether the current connection attempt got as far as READY or RESUMED. HELLO alone proves only
     /// that the server answered.
@@ -217,6 +218,7 @@ public actor DiscordGatewaySocket {
         closed = true
         sessionReady = false
         lastPresence = nil
+        onAuthenticationRejected = nil
         heartbeatTask?.cancel()
         heartbeatTask = nil
         loopTask?.cancel()
@@ -236,6 +238,15 @@ public actor DiscordGatewaySocket {
     /// should ask the user to sign in again.
     public func isAuthenticationRejected() -> Bool {
         authenticationRejected
+    }
+
+    /// Registers a callback invoked when Discord refuses the token (close code 4004), or
+    /// immediately if the rejection has already been recorded on an open socket.
+    public func setOnAuthenticationRejected(_ handler: (@Sendable () -> Void)?) {
+        onAuthenticationRejected = handler
+        if authenticationRejected, !closed {
+            handler?()
+        }
     }
 
     // MARK: - Presence
@@ -346,11 +357,13 @@ public actor DiscordGatewaySocket {
     /// Stops for good after Discord refused the token, and frees any presence push waiting on a
     /// session that will now never come.
     private func rejectToken() {
+        guard !authenticationRejected else { return }
         logger.error("Gateway: Discord rejected the token (close code 4004); not reconnecting")
         authenticationRejected = true
         loopTask = nil
         for (_, waiter) in sessionWaiters { waiter.resume(returning: false) }
         sessionWaiters.removeAll()
+        onAuthenticationRejected?()
     }
 
     private func teardownSocket() async {

@@ -373,32 +373,47 @@ final class DiscordPresenceObserver: PlaybackEventObserver {
     private var publishedAt: Date?
     private var publishedSpeed: Double = 1
 
+    private func clearRejectedToken(_ token: String) {
+        guard settings.discordToken == token else { return }
+        if let existing = client, clientToken == token {
+            Task {
+                await existing.setOnTokenRejected(nil)
+                await existing.close()
+            }
+        }
+        settings.discordToken = ""
+        client = nil
+        clientToken = nil
+        publishedKey = nil
+        publishedLine = nil
+    }
+
     private func publish(_ song: Song, positionMs: Int64, durationMs: Int64, isPlaying: Bool) {
-        guard let client = activeClient() else {
+        guard let client = activeClient(), let token = clientToken else {
             publishedKey = nil
             publishedLine = nil
             return
         }
         let options = self.options(for: song)
-        publishedKey = isPlaying ? "\(clientToken ?? "")\u{1F}\(song.videoId)" : nil
+        publishedKey = isPlaying ? "\(token)\u{1F}\(song.videoId)" : nil
         publishedLine = isPlaying ? options.audioQuality : nil
         publishedPositionMs = positionMs
         publishedAt = isPlaying ? Date() : nil
         let rate = Double(speed())
         publishedSpeed = rate
-        let token = clientToken
         Task { [weak self] in
+            // Registered before updateSong so even a 4004 arriving after updateSong returns
+            // (or during a later reconnect) clears the stored token.
+            await client.setOnTokenRejected { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.clearRejectedToken(token)
+                }
+            }
             if isPlaying {
                 await client.updateSong(song, currentPositionMs: positionMs, durationMs: durationMs, playbackSpeed: rate, options: options)
                 if await client.isTokenRejected() {
-                    await client.close()
-                    await MainActor.run {
-                        guard let self, let token, self.settings.discordToken == token else { return }
-                        self.settings.discordToken = ""
-                        self.client = nil
-                        self.clientToken = nil
-                        self.publishedKey = nil
-                        self.publishedLine = nil
+                    await MainActor.run { [weak self] in
+                        self?.clearRejectedToken(token)
                     }
                 }
             } else {

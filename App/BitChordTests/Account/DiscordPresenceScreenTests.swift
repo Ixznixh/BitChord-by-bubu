@@ -178,6 +178,27 @@ final class DiscordPresencePlaybackTests: XCTestCase {
         let sped = try XCTUnwrap(transport.presences.last)
         XCTAssertEqual((sped.activities?.first ?? nil)?.details, "Envolver [1.50x]")
     }
+
+    func testLateTokenRejectionAfterUpdateSongClearsSavedToken() async throws {
+        let settings = makeTestSettings()
+        settings.discordRpcEnabled = true
+        settings.discordToken = "expired-token"
+        let transport = FakeDiscordGatewayTransport()
+        let socket = DiscordGatewaySocket(token: "expired-token", makeTransport: { _ in transport })
+        defer { Task { await socket.close() } }
+        let http = HTTPRecordingStub { _ in .status(404) }
+        let observer = DiscordPresenceObserver(settings: settings, speed: { 1 }, stats: { _ in nil })
+        observer.makeClient = { token in DiscordPresenceClient(token: token, session: http.session, socket: socket) }
+        let song = Song(videoId: "discord4004a", title: "Envolver", artist: "Anitta", durationText: "3:11")
+
+        observer.playback(didStart: song, durationMs: 191_000, isPlaying: true, previous: nil,
+                          previousListened: false, previousPositionMs: 0)
+        await waitUntil("the card goes up before rejection") { transport.presences.count == 1 }
+        XCTAssertEqual(settings.discordToken, "expired-token")
+
+        transport.disconnect(code: 4004)
+        await waitUntil("late 4004 clears the saved token") { settings.discordToken.isEmpty }
+    }
 }
 
 /// A Discord gateway the test runs in-process: it answers the handshake the socket drives through
@@ -191,6 +212,7 @@ final class FakeDiscordGatewayTransport: DiscordGatewayTransport, @unchecked Sen
     private let lock = NSLock()
     private var pending: [String] = [FakeDiscordGatewayTransport.hello]
     private var waiters: [CheckedContinuation<String, Error>] = []
+    private var closedError: DiscordTransportClosed?
     private(set) var sentFrames: [String] = []
 
     func send(_ text: String) async throws {
@@ -205,26 +227,44 @@ final class FakeDiscordGatewayTransport: DiscordGatewayTransport, @unchecked Sen
 
     func receive() async throws -> String {
         try await withCheckedThrowingContinuation { continuation in
-            let next: String? = lock.withLock {
+            enum Next {
+                case text(String)
+                case error(DiscordTransportClosed)
+                case wait
+            }
+            let next: Next = lock.withLock {
                 if let first = pending.first {
                     pending.removeFirst()
-                    return first
+                    return .text(first)
+                }
+                if let closedError {
+                    return .error(closedError)
                 }
                 waiters.append(continuation)
-                return nil
+                return .wait
             }
-            if let next { continuation.resume(returning: next) }
+            switch next {
+            case .text(let value): continuation.resume(returning: value)
+            case .error(let error): continuation.resume(throwing: error)
+            case .wait: break
+            }
         }
     }
 
-    func close() async {
+    func disconnect(code: Int?) {
+        let error = DiscordTransportClosed(code: code)
         let toFail = lock.withLock {
             pending = []
+            closedError = error
             let waiters = self.waiters
             self.waiters = []
             return waiters
         }
-        toFail.forEach { $0.resume(throwing: DiscordTransportClosed()) }
+        toFail.forEach { $0.resume(throwing: error) }
+    }
+
+    func close() async {
+        disconnect(code: nil)
     }
 
     private func deliver(_ text: String) {

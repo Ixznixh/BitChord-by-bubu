@@ -28,7 +28,7 @@ final class AutomixAnalysisStoreTests: XCTestCase {
         XCTAssertEqual(loaded.key, "A minor")
         XCTAssertEqual(loaded.downbeats, [0.123, 2.0])
         XCTAssertEqual(loaded.energyCurve, [EnergySample(time: 1.0, energy: 0.333)])
-        XCTAssertEqual(loaded.vocalActivityMask, [0.877])
+        XCTAssertEqual(loaded.vocalActivityMask, [0.87654321])
         XCTAssertEqual(loaded.lowEnergyCurve, [EnergySample(time: 2, energy: 0.5)])
         XCTAssertEqual(loaded.headBeats, BeatSide(beats: [0.5, 1.001], downbeats: [0.5], bpm: 120, confidence: 0.9))
         XCTAssertEqual(loaded.tailBeats, BeatSide(beats: [190.123, 190.624], downbeats: [190.123], bpm: 120, confidence: 0.85))
@@ -36,6 +36,27 @@ final class AutomixAnalysisStoreTests: XCTestCase {
         XCTAssertEqual(loaded.audibleStartTime, analysis.audibleStartTime)
         XCTAssertNil(loaded.pickupTime)
         XCTAssertEqual(loaded.contentEndTime, analysis.contentEndTime)
+    }
+
+    func testARoundTripPreservesMeasuredVocalActivityNearNeutralSentinel() throws {
+        let store = try makeStore()
+        let curve = [
+            EnergySample(time: 0, energy: 0.5),
+            EnergySample(time: 1, energy: 0.5),
+            EnergySample(time: 2, energy: 0.5),
+        ]
+        let mask = [0.4996, 0.5004, 0.6004]
+        var fresh = AnalysisFixtures.track(id: "vocal-precision")
+        fresh.energyCurve = curve
+        fresh.vocalActivityMask = mask
+        fresh.vocalWindows = TrackAnalysis.derivedVocalWindows(energyCurve: curve, vocalActivityMask: mask)
+        store.save("vocal-precision", fresh)
+
+        let loaded = try XCTUnwrap(AutomixAnalysisStore(directory: store.directory).load("vocal-precision"))
+        XCTAssertEqual(loaded.vocalActivityMask, mask)
+        XCTAssertEqual(loaded.vocalWindows, fresh.vocalWindows)
+        XCTAssertFalse(loaded.vocalWindows.isEmpty)
+        XCTAssertFalse(loaded.vocalWindows.flatMap(\.values).contains(TrackAnalysis.unknownVocalValue))
     }
 
     func testAResultWithoutATempoIsNotStored() throws {
@@ -57,14 +78,14 @@ final class AutomixAnalysisStoreTests: XCTestCase {
     func testAnEntryFromAnotherSchemaIsDroppedNotMigrated() throws {
         let store = try makeStore()
         let file = store.fileURL(for: "old")
-        try Data(#"{"version": 0, "bpm": 120, "beatConfidence": 0.9}"#.utf8).write(to: file)
+        try Data(#"{"version": 1, "bpm": 120, "beatConfidence": 0.9}"#.utf8).write(to: file)
         XCTAssertNil(store.load("old"))
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
     }
 
     func testMissingKeysReadAsDefaultsAndUnknownKeysAreIgnored() throws {
         let store = try makeStore()
-        try Data(#"{"version": 1, "bpm": 128.5, "someFutureField": [1, 2]}"#.utf8).write(to: store.fileURL(for: "sparse"))
+        try Data(#"{"version": 2, "bpm": 128.5, "someFutureField": [1, 2]}"#.utf8).write(to: store.fileURL(for: "sparse"))
         let loaded = try XCTUnwrap(store.load("sparse"))
         XCTAssertEqual(loaded.bpm, 128.5)
         XCTAssertEqual(loaded.beatConfidence, 0)

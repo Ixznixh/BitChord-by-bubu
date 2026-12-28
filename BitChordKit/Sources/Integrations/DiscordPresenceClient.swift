@@ -105,6 +105,12 @@ public final class DiscordPresenceClient: Sendable {
         await socket.isAuthenticationRejected()
     }
 
+    /// Registers a callback invoked if Discord refuses the token (close code 4004), including
+    /// when the rejection arrives after `updateSong` has already returned.
+    public func setOnTokenRejected(_ handler: (@Sendable () -> Void)?) async {
+        await socket.setOnAuthenticationRejected(handler)
+    }
+
     /// Tells the gateway conditions changed and it is worth trying again now
     /// (typically: the network came back).
     public func wakeUp() async {

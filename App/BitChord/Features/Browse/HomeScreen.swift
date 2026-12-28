@@ -35,6 +35,12 @@ struct HomeScreen: View {
         return m == 12 || (m == 1 && d <= 6)
     }
 
+    /// True only while the Snow toggle in `shelfList` is actually rendered, so the overlay cannot
+    /// remain active during loading or error states where the control is absent.
+    private var snowControlShown: Bool {
+        holidayActive && feed.state.value != nil
+    }
+
     private func nextHolidayBoundary(after date: Date) -> Date {
         let cal = Calendar(identifier: .gregorian)
         let comps = cal.dateComponents([.year, .month, .day], from: date)
@@ -115,7 +121,7 @@ struct HomeScreen: View {
             HomeCustomizationSheet(shelves: feed.state.value ?? [], layout: layoutBinding)
         }
         .overlay {
-            if snowfall && holidayActive && !reduceMotion {
+            if snowfall && snowControlShown && !reduceMotion {
                 HolidaySnowOverlay()
                     .allowsHitTesting(false)
                     .ignoresSafeArea()
