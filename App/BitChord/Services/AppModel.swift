@@ -291,7 +291,10 @@ final class AppModel {
         streamResolver = StreamResolver.standard(
             session: BitChordHTTP.session,
             configuration: Self.streamConfiguration(ceiling: ceiling, network: network),
-            poTokens: WebViewPoTokenProvider(),
+            // Standalone WEB_BOTGUARD tokens are refused by YouTube's media servers (googlevideo
+            // 403s every URL carrying one), and spinning up WebView BotGuard stalled cold starts
+            // by 1-2.4 s before falling through.
+            poTokens: nil,
             auth: InnerTubeStreamAuth(client: innerTube)
         )
         youTubeStreams = YouTubeStreamResolving(resolver: streamResolver)
@@ -464,7 +467,9 @@ final class AppModel {
     nonisolated static func streamConfiguration(ceiling: PlaybackQualityCeiling, network: (any NetworkStatusProviding)? = nil) -> StreamResolver.Configuration {
         var configuration = StreamResolver.Configuration()
         configuration.catalog = streamCatalog
-        configuration.hedgeDelay = 1.5
+        // Race the anonymous fallback (visionOS) almost immediately after signed-in web_remix so
+        // a refused web_remix probe doesn't stall cold starts.
+        configuration.hedgeDelay = 0.05
         // Slightly more headroom than the 6s default so slow 1-bar cellular probes still pass.
         configuration.probeTimeout = 8
         // NetworkStatus exposes interface, isExpensive, and isConstrained (no SSID/BSSID without
@@ -639,7 +644,10 @@ final class AppModel {
             _ = self.downloads
         }
         Task.detached(priority: .utility) { [streamResolver] in
-            await streamResolver.prewarm()
+            // Warm visitorData (~2 KB) at launch without eagerly downloading YouTube's ~3 MB
+            // player script while the user is tapping their first song; StreamCipherSolver still
+            // loads it lazily if a cipher-tier client is ever needed.
+            await streamResolver.prewarm(includeCipher: false)
         }
         let networkMonitor = self.network
         Task { [weak self] in

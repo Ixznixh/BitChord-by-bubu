@@ -173,6 +173,8 @@ final class PlaybackDeck: TransitionDeck {
     private var wantsPreroll = false
     private var prerolling = false
     private var prerolled = false
+    /// Item currently being prerolled by ``startIfBuffered()`` before `playImmediately(atRate:)`.
+    private var startPrerollEntry: ObjectIdentifier?
     private var filter = TransitionFilterCutoffs.open
     /// The current entry has stalled since it started (or was last sought): it then waits for
     /// ``resumeBuffer`` rather than ``startBuffer`` before it is started again.
@@ -203,6 +205,13 @@ final class PlaybackDeck: TransitionDeck {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self else { return }
+                    if self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+                       self.wantsToPlay,
+                       let entry = self.current,
+                       entry.playerItem.status == .readyToPlay {
+                        let reason = self.player.reasonForWaitingToPlay?.rawValue ?? "none"
+                        PlaybackLog.debug("\(entry.item.id): waiting at \(String(format: "%.2f", self.position))s reason=\(reason) [\(entry.loadedDescription)]", about: entry.item.trackID)
+                    }
                     self.startIfBuffered()
                     self.onEvent?(self, .timeControlChanged)
                 }
@@ -260,14 +269,19 @@ final class PlaybackDeck: TransitionDeck {
         if wantsToPlay { startPlayer() }
     }
 
-    /// Starts the player on what it has: a track sounds as soon as its first samples decode, not
-    /// once AVPlayer judges the buffer "likely to keep up", which on a fresh stream costs a second
-    /// or more of silence after the bytes are already in. Waiting to minimise stalls stays on, so a
-    /// stall (or a start with nothing buffered yet) waits and shows as buffering; what ends that
-    /// wait is ``startIfBuffered()``, not AVPlayer's guess at the link.
+    /// Lets AVPlayer prime its decoder, tap, and `.spectral` time-pitch pipeline with `player.rate`
+    /// instead of forcing immediate speaker output via `playImmediately(atRate:)`, which on iOS 27
+    /// lets 60-160 ms escape before flushing ~260 ms to silence and rewinding back to 0.000 s.
+    /// Resource-loader streams that stay waiting are started by ``startIfBuffered()`` after a
+    /// preroll.
     private func startPlayer() {
         player.automaticallyWaitsToMinimizeStalling = true
-        player.playImmediately(atRate: player.defaultRate > 0 ? player.defaultRate : 1)
+        let rate = player.defaultRate > 0 ? player.defaultRate : 1
+        if let entry = current, !entry.asset.isStreamingPlaylist {
+            player.rate = rate
+            return
+        }
+        player.playImmediately(atRate: rate)
     }
 
     /// Audio in hand before a stream that is waiting on its bytes is started anyway, and after a
@@ -289,6 +303,7 @@ final class PlaybackDeck: TransitionDeck {
     /// (HLS) is left to AVPlayer, whose prediction holds for the segments it fetches itself.
     private func startIfBuffered() {
         guard wantsToPlay, let entry = current, pendingSeek == nil, failure == nil, !entry.asset.isStreamingPlaylist,
+              startPrerollEntry != ObjectIdentifier(entry.playerItem),
               player.currentItem === entry.playerItem, entry.playerItem.status == .readyToPlay,
               player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
               player.reasonForWaitingToPlay == .toMinimizeStalls || player.reasonForWaitingToPlay == .evaluatingBufferingRate
@@ -309,9 +324,36 @@ final class PlaybackDeck: TransitionDeck {
         let threshold = rebuffering ? Self.resumeBuffer : Self.startBuffer
         guard ahead >= threshold || reachedEnd, end > (startedOnBufferEnd ?? -1) else { return }
         startedOnBufferEnd = end
-        PlaybackLog.debug("\(entry.item.id): starting on \(String(format: "%.1f", ahead))s buffered rather than waiting "
-            + "for the stream to look fast enough" + (rebuffering ? " (after a stall)" : ""), about: entry.item.trackID)
-        player.playImmediately(atRate: player.rate > 0 ? player.rate : (player.defaultRate > 0 ? player.defaultRate : 1))
+        let targetRate = player.rate > 0 ? player.rate : (player.defaultRate > 0 ? player.defaultRate : 1)
+        // `AVPlayer.preroll(atRate:)` requires rate == 0 and status == .readyToPlay; prime the
+        // render graph silently before calling `playImmediately(atRate:)` so the first audio does
+        // not play, flush to digital zero, and rewind back to 0.000 s.
+        guard player.status == .readyToPlay else {
+            PlaybackLog.debug("\(entry.item.id): starting on \(String(format: "%.1f", ahead))s buffered rather than waiting "
+                + "for the stream to look fast enough" + (rebuffering ? " (after a stall)" : ""), about: entry.item.trackID)
+            player.playImmediately(atRate: targetRate)
+            return
+        }
+        let token = ObjectIdentifier(entry.playerItem)
+        startPrerollEntry = token
+        let startedAt = ContinuousClock.now
+        player.rate = 0
+        PlaybackLog.debug("\(entry.item.id): prerolling on \(String(format: "%.1f", ahead))s buffered before starting"
+            + (rebuffering ? " (after a stall)" : ""), about: entry.item.trackID)
+        player.preroll(atRate: targetRate) { [weak self, weak entry] finished in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, let entry, self.startPrerollEntry == token else { return }
+                    self.startPrerollEntry = nil
+                    guard self.current === entry, self.wantsToPlay, !self.isHeldForBytes,
+                          self.pendingSeek == nil, self.failure == nil else { return }
+                    guard finished else { return }
+                    let ms = TrackLog.ms(since: startedAt)
+                    PlaybackLog.debug("\(entry.item.id): preroll finished in \(ms)ms; starting at rate \(targetRate)", about: entry.item.trackID)
+                    self.player.playImmediately(atRate: targetRate)
+                }
+            }
+        }
     }
 
     /// A new entry, or a seek: nothing about the last one's stalls and starts carries over.
@@ -395,6 +437,10 @@ final class PlaybackDeck: TransitionDeck {
         current = next
         hasEnded = false
         pendingSeek = nil
+        if startPrerollEntry != nil {
+            player.cancelPendingPrerolls()
+            startPrerollEntry = nil
+        }
         forgetBuffering()
         unwatch(previous)
         player.advanceToNextItem()
@@ -450,13 +496,18 @@ final class PlaybackDeck: TransitionDeck {
     }
 
     private func resetPreroll() {
-        if prerolling { player.cancelPendingPrerolls() }
+        if prerolling || startPrerollEntry != nil { player.cancelPendingPrerolls() }
         wantsPreroll = false
         prerolling = false
         prerolled = false
+        startPrerollEntry = nil
     }
 
     private func detachAll() {
+        if startPrerollEntry != nil {
+            player.cancelPendingPrerolls()
+            startPrerollEntry = nil
+        }
         if let current { unwatch(current) }
         if let queued { unwatch(queued) }
         queued = nil
@@ -562,6 +613,10 @@ final class PlaybackDeck: TransitionDeck {
 
     func pause() {
         wantsToPlay = false
+        if startPrerollEntry != nil {
+            player.cancelPendingPrerolls()
+            startPrerollEntry = nil
+        }
         stopHolding()
         player.pause()
     }
@@ -570,6 +625,10 @@ final class PlaybackDeck: TransitionDeck {
         guard let entry = current else { return }
         hasEnded = false
         pendingSeek = time
+        if startPrerollEntry != nil {
+            player.cancelPendingPrerolls()
+            startPrerollEntry = nil
+        }
         forgetBuffering()
         if isHeldForBytes {
             stopHolding()
@@ -693,7 +752,7 @@ final class PlaybackDeck: TransitionDeck {
 
     var isPlaying: Bool { player.timeControlStatus == .playing }
 
-    var isWaiting: Bool { isHeldForBytes || player.timeControlStatus == .waitingToPlayAtSpecifiedRate }
+    var isWaiting: Bool { isHeldForBytes || startPrerollEntry != nil || player.timeControlStatus == .waitingToPlayAtSpecifiedRate }
 
     /// Loaded and buffered enough at its position to start at once — what arming waits for.
     var isReadyToPlay: Bool {
@@ -775,6 +834,7 @@ final class PlaybackDeck: TransitionDeck {
             center.addObserver(forName: AVPlayerItem.playbackStalledNotification, object: entry.playerItem, queue: .main) { [weak self, weak entry] _ in
                 MainActor.assumeIsolated {
                     guard let self, let entry else { return }
+                    PlaybackLog.debug("\(entry.item.id): playback stalled at \(String(format: "%.2f", self.position))s [\(entry.loadedDescription)]", about: entry.item.trackID)
                     if entry === self.current { self.rebuffering = true }
                     self.onEvent?(self, .stalled(entry))
                 }

@@ -203,6 +203,57 @@ public struct StreamClientProfile: Sendable, Hashable, Identifiable {
         embedsPage: true
     )
 
+    /// Newer visionOS identity matching InnerTubeX's Dec 2026 profile (Safari 26 UA, RealityDevice17,1).
+    public static let visionOSSafari = StreamClientProfile(
+        id: "visionos_safari",
+        clientName: "VISIONOS",
+        clientVersion: "1.02",
+        clientNameId: "101",
+        userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 "
+            + "(KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+        endpointHost: "youtubei.googleapis.com",
+        deviceMake: "Apple",
+        deviceModel: "RealityDevice17,1",
+        osName: "visionOS",
+        osVersion: "26.5.23O471",
+        extraHeaders: ["X-Goog-Api-Format-Version": "2"]
+    )
+
+    /// Legacy visionOS 0.1 identity retained by InnerTubeX as a separate fallback client.
+    public static let visionOS01 = StreamClientProfile(
+        id: "visionos_0_1",
+        clientName: "VISIONOS",
+        clientVersion: "0.1",
+        clientNameId: "101",
+        userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_6) AppleWebKit/605.1.15 "
+            + "(KHTML, like Gecko) Version/17.5 Safari/605.1.15",
+        endpointHost: "youtubei.googleapis.com",
+        platform: "MOBILE",
+        deviceMake: "Apple",
+        deviceModel: "RealityDevice14,1",
+        osName: "VISION_OS",
+        osVersion: "1.3",
+        extraHeaders: ["X-Goog-Api-Format-Version": "2"]
+    )
+
+    /// Legacy Quest client (1.43.32) with different format/refusal behavior from 1.65.10.
+    public static let androidVRLegacy = StreamClientProfile(
+        id: "android_vr_legacy",
+        clientName: "ANDROID_VR",
+        clientVersion: "1.43.32",
+        clientNameId: "28",
+        userAgent: StreamPlayerClient.androidVRLegacy.userAgent,
+        endpointHost: "www.youtube.com",
+        deviceMake: "Oculus",
+        deviceModel: "Quest 3",
+        osName: "Android",
+        osVersion: "12",
+        androidSdkVersion: 32,
+        requiresVisitorData: true
+    )
+
     /// The default walk: direct-URL clients first, then the cipher tier.
-    public static let defaultCatalog: [StreamClientProfile] = [.visionOS, .webEmbedded, .androidVR, .webRemix, .tvSimply, .mweb]
+    public static let defaultCatalog: [StreamClientProfile] = [
+        .visionOS, .webEmbedded, .androidVR, .visionOSSafari, .visionOS01, .androidVRLegacy, .webRemix, .tvSimply, .mweb,
+    ]
 }

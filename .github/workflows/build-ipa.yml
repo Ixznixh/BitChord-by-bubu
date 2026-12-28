@@ -4,23 +4,33 @@ name: Build IPA
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'GitHub-hosted macOS runner label'
+        required: false
+        default: 'macos-26-intel'
+        type: string
+      developer_dir:
+        description: 'Xcode DEVELOPER_DIR path'
+        required: false
+        default: '/Applications/Xcode_26.6.app/Contents/Developer'
+        type: string
   workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ipa-${{ github.ref }}
+  group: ipa-${{ github.ref }}-${{ inputs.runner || 'default' }}
   cancel-in-progress: true
 
 env:
-  # Standard Apple Silicon/Intel macOS 26 runner image with Xcode 26.6.
-  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+  DEVELOPER_DIR: ${{ inputs.developer_dir || '/Applications/Xcode_26.6.app/Contents/Developer' }}
 
 jobs:
   build-ipa:
     name: Build unsigned IPA
-    runs-on: macos-26-intel
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

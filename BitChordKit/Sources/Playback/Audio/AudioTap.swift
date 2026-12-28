@@ -137,12 +137,10 @@ enum AudioTap {
     /// A tap calling into `context`, or nil if the system refused one — playback then simply runs
     /// unprocessed.
     ///
-    /// Post-effects, like AudioDSP's own tap. The engine puts no volume ramps on the audio mix (a
-    /// crossfade moves `AVPlayer.volume`, which applies after any tap, so the processor and the
-    /// silence detector always see the track at full level), so the placement changes nothing
-    /// audible — but measured on a Mac, a pre-effects tap delays the moment a started player is
-    /// heard by about 0.45 s against 0.25 s for a post-effects one, and that delay is exactly what a
-    /// crossfade has to start early to hide.
+    /// Pre-effects: runs on decoded source PCM before AVPlayer's `.spectral` time-pitch stage and
+    /// any post-effects system audio graph. On iOS 27 a post-effects tap behind `.spectral` let
+    /// 60-160 ms escape on start before flushing ~260 ms to silence and rewinding ~420 ms back to
+    /// 0.000 s. `AVPlayer.volume` still applies after the tap.
     static func make(context: TapContext) -> MTAudioProcessingTap? {
         let retained = Unmanaged.passRetained(context)
         var callbacks = MTAudioProcessingTapCallbacks(
@@ -155,7 +153,7 @@ enum AudioTap {
             process: tapProcess
         )
         var tap: MTAudioProcessingTap?
-        let status = MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks, kMTAudioProcessingTapCreationFlag_PostEffects, &tap)
+        let status = MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks, kMTAudioProcessingTapCreationFlag_PreEffects, &tap)
         guard status == noErr, let tap else {
             retained.release()
             return nil

@@ -66,6 +66,10 @@ extension AudioPlayerEngine {
                 self.isLoadingItem = false
                 self.entryBecameCurrent(entry)
             } catch is CancellationError {
+                guard !Task.isCancelled, generation == self.loadGeneration else { return }
+                self.isLoadingItem = false
+                self.updatePlayingState()
+                self.handleFailure(itemID: item.id, error: URLError(.cancelled))
                 return
             } catch {
                 guard generation == self.loadGeneration else { return }
@@ -81,21 +85,29 @@ extension AudioPlayerEngine {
     /// `preciselyTimed` for an entry that will be sought mid-song straight away.
     func makeEntry(for item: PlayableItem, on deck: PlaybackDeck, source: PlayableItem.Source? = nil,
                    joined: AudioOpenFlight? = nil, preciselyTimed: Bool = false) async throws -> DeckEntry {
+        let entryStarted = ContinuousClock.now
         let opened = try await openAudio(for: item, source: source, joined: joined)
+        let sourceMs = TrackLog.ms(since: entryStarted)
         try Task.checkCancellation()
         // An HLS asset has no asset-level tracks (they live on the player item's variants), so an
         // empty list only means "no audio" for a non-playlist asset.
-        var asset = opened.asset
-        var track = try await asset.loadTracks(withMediaType: .audio).first
-        guard track != nil || asset.isStreamingPlaylist else { throw PlaybackSourceError.noAudioTrack }
-        var isPrecise = asset.isStreamingPlaylist
-        if !isPrecise { isPrecise = (try? await asset.load(.providesPreciseDurationAndTiming)) == true }
+        let initialAsset = opened.asset
+        var asset = initialAsset
+        let isHLS = initialAsset.isStreamingPlaylist
+        // Load track metadata and timing flag in parallel instead of two serial round trips.
+        async let loadedTrack = initialAsset.loadTracks(withMediaType: .audio).first
+        async let loadedPrecise: Bool = isHLS ? true : ((try? await initialAsset.load(.providesPreciseDurationAndTiming)) == true)
+        var track = try await loadedTrack
+        guard track != nil || isHLS else { throw PlaybackSourceError.noAudioTrack }
+        var isPrecise = await loadedPrecise
         if preciselyTimed, !isPrecise {
             asset = AudioStreamCache.preciselyTimed(asset)
             track = try await asset.loadTracks(withMediaType: .audio).first
             isPrecise = true
         }
+        let tracksMs = TrackLog.ms(since: entryStarted)
         let format = if let track { await AudioTrackFormat.load(track) } else { AudioTrackFormat() }
+        PlaybackLog.debug("\(item.id): open breakdown source=\(sourceMs)ms tracks=\(tracksMs - sourceMs)ms format=\(TrackLog.ms(since: entryStarted) - tracksMs)ms", about: item.trackID)
         try Task.checkCancellation()
         let playerItem = AVPlayerItem(asset: asset)
         // Speed changes keep the pitch; spectral is the algorithm meant for music.

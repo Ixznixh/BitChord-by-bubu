@@ -163,6 +163,9 @@ final class AudioSessionController {
             let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
             let reason = raw.flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
             MainActor.assumeIsolated {
+                if reason != .categoryChange {
+                    PlaybackLog.debug("audio route changed: reason=\(raw ?? 0)")
+                }
                 // A DAC plugged in or out: follow it with the preferred rate. Not for the change our
                 // own rate request causes, which would only ask again for the same thing.
                 if reason != .categoryChange, reason != .routeConfigurationChange { self?.applyPreferredSampleRate() }

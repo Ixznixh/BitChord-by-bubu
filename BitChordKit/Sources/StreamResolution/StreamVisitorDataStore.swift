@@ -116,6 +116,24 @@ public actor StreamVisitorDataStore {
     /// The id already in hand, without fetching.
     public var current: String? { visitorData }
 
+    /// Fetches a brand-new anonymous visitor ID from `sw.js_data` (avoiding the music shell,
+    /// which can hand back the same cookie/IP-bound ID) when tokenless clients are refused.
+    public func replaceRefusedVisitor(previous: String?) async -> String? {
+        do {
+            guard let fresh = try await fetchServiceWorkerData(), fresh != previous else { return nil }
+            if !isSessionBound {
+                visitorData = fresh
+                fetchedAt = now()
+                defaults?.set(fresh, forKey: Self.defaultsValueKey)
+                defaults?.set(fetchedAt, forKey: Self.defaultsDateKey)
+            }
+            return fresh
+        } catch {
+            streamLog.warning("service-worker visitor refresh failed: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+    }
+
     /// Adopt the visitor id of a signed-in shell. Strictly better than the anonymous one: the
     /// stats pings are attributed against the visitor the player response was issued to.
     public func adoptSessionBound(_ value: String) {
