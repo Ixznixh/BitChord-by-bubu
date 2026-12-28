@@ -191,9 +191,13 @@ final class DiscordPresencePlaybackTests: XCTestCase {
         observer.makeClient = { token in DiscordPresenceClient(token: token, session: http.session, socket: socket) }
         let song = Song(videoId: "discord4004a", title: "Envolver", artist: "Anitta", durationText: "3:11")
 
+        let publishFinished = expectation(description: "updateSong returned before rejection")
+        observer.onPublishFinished = { publishFinished.fulfill() }
+
         observer.playback(didStart: song, durationMs: 191_000, isPlaying: true, previous: nil,
                           previousListened: false, previousPositionMs: 0)
-        await waitUntil("the card goes up before rejection") { transport.presences.count == 1 }
+        await fulfillment(of: [publishFinished], timeout: 5)
+        XCTAssertEqual(transport.presences.count, 1)
         XCTAssertEqual(settings.discordToken, "expired-token")
 
         transport.disconnect(code: 4004)

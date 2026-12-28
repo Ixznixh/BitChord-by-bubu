@@ -313,6 +313,8 @@ final class DiscordPresenceObserver: PlaybackEventObserver {
     private let stats: (Song) -> PlaybackStats?
     /// Builds the client a token publishes through; a test stands one in that it can read.
     var makeClient: (_ token: String) -> DiscordPresenceClient = { DiscordPresenceClient(token: $0) }
+    /// Test hook invoked on MainActor once an asynchronous publish task finishes.
+    var onPublishFinished: (@MainActor () -> Void)?
 
     init(settings: AppSettings, speed: @escaping () -> Float, stats: @escaping (Song) -> PlaybackStats?) {
         self.settings = settings
@@ -418,6 +420,9 @@ final class DiscordPresenceObserver: PlaybackEventObserver {
                 }
             } else {
                 await client.clear()
+            }
+            await MainActor.run { [weak self] in
+                self?.onPublishFinished?()
             }
         }
     }

@@ -9,6 +9,7 @@ final class MixPlannerTests: XCTestCase {
         outroStart: Double = 216.0,
         contentEnd: Double = 0.0,
         audibleStart: Double? = nil,
+        headBeats: BeatSide? = nil,
         tailBeats: BeatSide? = nil,
         vocals: [CurveWindow] = [],
         levels: [CurveWindow] = []
@@ -28,9 +29,20 @@ final class MixPlannerTests: XCTestCase {
             contentEndTime: contentEnd,
             outroStartTime: outroStart,
             energyCurve: (0..<240).map { EnergySample(time: Double($0) * duration / 240, energy: 0.5) },
+            headBeats: headBeats,
             tailBeats: tailBeats,
             vocalWindows: vocals,
             levelWindows: levels
+        )
+    }
+
+    private func beatSide(bpm: Double, downbeat: Double, confidence: Double = 0.9) -> BeatSide {
+        let beat = 60.0 / bpm
+        return BeatSide(
+            beats: (0..<8).map { downbeat + Double($0) * beat },
+            downbeats: [downbeat, downbeat + beat * 4],
+            bpm: bpm,
+            confidence: confidence
         )
     }
 
@@ -102,7 +114,8 @@ final class MixPlannerTests: XCTestCase {
     }
 
     func testBeatMatchPhraseAndCaps() {
-        let p = makePlan(analysis(), analysis(bpm: 118))
+        let clear = [sung(0, sec: 240, level: 0)]
+        let p = makePlan(analysis(vocals: clear), analysis(bpm: 118, vocals: clear))
         XCTAssertTrue(p.style.beatMatched)
         XCTAssertEqual(p.rate, 120.0 / 118.0, accuracy: 1e-6)
         XCTAssertEqual(p.bars, 8)
@@ -111,8 +124,37 @@ final class MixPlannerTests: XCTestCase {
         XCTAssertEqual(phrases - phrases.rounded(), 0, accuracy: 1e-6)
         XCTAssertLessThanOrEqual(p.mixOutSec + p.durationSec, 240)
 
-        let short = makePlan(analysis(duration: 40, outroStart: 36), analysis())
+        let unknown = makePlan(analysis(), analysis(bpm: 118))
+        XCTAssertFalse(unknown.facts.vocalCoverageKnown)
+        XCTAssertFalse(unknown.facts.vocalClash)
+        XCTAssertEqual(unknown.decision.strategy, "groove-clash")
+        XCTAssertEqual(unknown.bars, 4)
+
+        let short = makePlan(analysis(duration: 40, outroStart: 36, vocals: clear), analysis(vocals: clear))
         XCTAssertLessThanOrEqual(short.durationSec, 10)
+    }
+
+    func testRegionalBeatGridsDriveRateAndCueAlignment() {
+        let clear = [sung(0, sec: 240, level: 0)]
+        let out = analysis(
+            bpm: 100.0,
+            headBeats: beatSide(bpm: 90.0, downbeat: 0.1),
+            tailBeats: beatSide(bpm: 120.0, downbeat: 180.5),
+            vocals: clear
+        )
+        let into = analysis(
+            bpm: 140.0,
+            headBeats: beatSide(bpm: 118.0, downbeat: 1.25),
+            tailBeats: beatSide(bpm: 80.0, downbeat: 190.4),
+            vocals: clear
+        )
+        let p = makePlan(out, into)
+        XCTAssertTrue(p.style.beatMatched)
+        XCTAssertEqual(p.outBpm, 120.0, accuracy: 1e-6)
+        XCTAssertEqual(p.inBpm, 118.0, accuracy: 1e-6)
+        XCTAssertEqual(p.rate, 120.0 / 118.0, accuracy: 1e-6)
+        XCTAssertEqual(p.mixOutSec, 196.5, accuracy: 1e-6)
+        XCTAssertEqual(p.mixInSec, 1.25, accuracy: 1e-6)
     }
 
     func testPhraseSoftLandingSeamVocalsAndEarliest() {

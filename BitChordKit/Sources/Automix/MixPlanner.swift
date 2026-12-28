@@ -325,8 +325,15 @@ public enum MixPlanner {
         let probeIn = inGrid.map { naturalEntry(into, $0, inSpan: 8 * $0.barSec) } ?? inStart
         let probeInEnd = probeIn + (inGrid.map { 8 * $0.barSec } ?? 10.0)
 
-        let outSung = sungShare(out.vocalWindows, from: probeOut, to: probeOutEnd) ?? 0
-        let inSung = haveAnalysis ? (sungShare(into.vocalWindows, from: probeIn, to: probeInEnd) ?? 0) : 0
+        let outSung = sungShare(out.vocalWindows, from: probeOut, to: probeOutEnd)
+        let inSung = haveAnalysis ? sungShare(into.vocalWindows, from: probeIn, to: probeInEnd) : nil
+        let vocalCoverageKnown = outSung != nil && inSung != nil
+        let vocalClash: Bool
+        if let outSung, let inSung {
+            vocalClash = outSung > sungShareThreshold && inSung > sungShareThreshold
+        } else {
+            vocalClash = false
+        }
         let outConf = out.tailBeats?.confidence
         let inConf = haveAnalysis ? into.headBeats?.confidence : nil
         let outKey = camelot(out.key)
@@ -340,7 +347,8 @@ public enum MixPlanner {
             keysClash: haveAnalysis && outKey != nil && inKey != nil
                 && out.keyConfidence >= keyConfident && into.keyConfidence >= keyConfident
                 && camelotScore(outKey!, inKey!) == 0,
-            vocalClash: outSung > sungShareThreshold && inSung > sungShareThreshold,
+            vocalClash: vocalClash,
+            vocalCoverageKnown: vocalCoverageKnown,
             soft: haveAnalysis && ((outConf != nil && outConf! < softBeatConfidence) || (inConf != nil && inConf! < softBeatConfidence)),
             strongEntry: (inEnergyProfile?.value(at: probeIn) ?? 0) >= strongEntry,
             runwaySec: runwaySec,
@@ -434,15 +442,21 @@ public enum MixPlanner {
                 var bestY = entries[0]
                 var bestScore = -Double.infinity
                 for x in exits {
-                    let vOut = sungShare(out.vocalWindows, from: x, to: x + blendIn) ?? 0.0
+                    let vOut = sungShare(out.vocalWindows, from: x, to: x + blendIn)
                     let outEnergy = outEnergyProfile.value(at: x)
                     let outDrift = min(1.0, abs(x - anchor) / scoreSpanSec)
                     for (entryIndex, y) in entries.enumerated() {
-                        let vIn = haveAnalysis ? (sungShare(into.vocalWindows, from: y, to: y + inSpan) ?? 0.0) : 0.0
+                        let vIn = haveAnalysis ? sungShare(into.vocalWindows, from: y, to: y + inSpan) : nil
                         let inEnergy = entryEnergies[entryIndex]
                         let inDrift = min(1.0, abs(y - inAnchor) / scoreSpanSec)
                         let energyMatch: Double = 0.6 * (1.0 - abs(outEnergy - inEnergy))
-                        let score: Double = energyMatch - 0.25 * outDrift - 0.15 * inDrift - 0.4 * vOut * vIn
+                        let vocalPenalty: Double
+                        if let vOut, let vIn {
+                            vocalPenalty = 0.4 * vOut * vIn
+                        } else {
+                            vocalPenalty = 0.0
+                        }
+                        let score: Double = energyMatch - 0.25 * outDrift - 0.15 * inDrift - vocalPenalty
                         if score > bestScore + 1e-9 {
                             bestX = x
                             bestY = y

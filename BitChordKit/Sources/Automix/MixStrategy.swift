@@ -14,6 +14,8 @@ public struct PairFacts: Sendable, Equatable {
     public var beatLocked: Bool
     public var keysClash: Bool
     public var vocalClash: Bool
+    /// False when either probe window lacks enough measured vocal samples to judge clash.
+    public var vocalCoverageKnown: Bool
     public var soft: Bool
     public var strongEntry: Bool
     public var runwaySec: Double
@@ -27,6 +29,7 @@ public struct PairFacts: Sendable, Equatable {
         beatLocked: Bool,
         keysClash: Bool,
         vocalClash: Bool,
+        vocalCoverageKnown: Bool = true,
         soft: Bool,
         strongEntry: Bool,
         runwaySec: Double,
@@ -39,6 +42,7 @@ public struct PairFacts: Sendable, Equatable {
         self.beatLocked = beatLocked
         self.keysClash = keysClash
         self.vocalClash = vocalClash
+        self.vocalCoverageKnown = vocalCoverageKnown
         self.soft = soft
         self.strongEntry = strongEntry
         self.runwaySec = runwaySec
@@ -84,7 +88,7 @@ public enum MixStrategy {
         Strategy(
             name: "groove",
             why: "one tempo, keys and vocals clear",
-            applies: { $0.beatLocked && !$0.soft && !$0.keysClash && !$0.vocalClash },
+            applies: { $0.beatLocked && !$0.soft && !$0.keysClash && !$0.vocalClash && $0.vocalCoverageKnown },
             candidates: { f in
                 [
                     (.bassSwap, 2),
@@ -173,7 +177,10 @@ public enum MixStrategy {
                 substitute = "short-runway \(selected.rawValue) → \(shorter.rawValue)"
                 style = MixStyles.style(shorter)
             }
-            return MixDecision(style: style, selected: selected, strategy: strategy.name, why: strategy.why, substitute: substitute)
+            let why = (strategy.name == "groove-clash" && !f.keysClash && !f.vocalClash && !f.vocalCoverageKnown)
+                ? "one tempo, vocal coverage unknown: kept short"
+                : strategy.why
+            return MixDecision(style: style, selected: selected, strategy: strategy.name, why: why, substitute: substitute)
         }
         return MixDecision(
             style: MixStyles.style(.crossfade),

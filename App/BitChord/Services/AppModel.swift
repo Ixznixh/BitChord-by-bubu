@@ -467,8 +467,15 @@ final class AppModel {
         configuration.hedgeDelay = 1.5
         // Slightly more headroom than the 6s default so slow 1-bar cellular probes still pass.
         configuration.probeTimeout = 8
+        // NetworkStatus exposes interface, isExpensive, and isConstrained (no SSID/BSSID without
+        // Location entitlements), so include all three to catch hotspot and Low Data Mode changes
+        // while keeping same-network offline flaps on the cached stream.
         configuration.networkKey = {
-            network.map { $0.status.interface?.rawValue ?? "offline" }
+            network.map { provider in
+                let status = provider.status
+                guard let interface = status.interface?.rawValue else { return "offline" }
+                return "\(interface)|e=\(status.isExpensive ? 1 : 0)|c=\(status.isConstrained ? 1 : 0)"
+            }
         }
         configuration.playbackCeilingKbps = { ceiling.effectiveQuality.maxKbps ?? Int.max }
         // Keep YouTube's InnerTube walk on reliable stereo AAC: YouTube multichannel itags
