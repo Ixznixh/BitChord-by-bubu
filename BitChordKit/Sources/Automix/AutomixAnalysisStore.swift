@@ -190,6 +190,7 @@ public final class AutomixAnalysisStore: @unchecked Sendable {
         var vocalProbability = 0.0
         var headBeats: StoredBeatSide?
         var tailBeats: StoredBeatSide?
+        var levelWindows: [StoredCurveWindow] = []
 
         init(_ analysis: TrackAnalysis) {
             duration = analysis.duration
@@ -218,6 +219,7 @@ public final class AutomixAnalysisStore: @unchecked Sendable {
             vocalProbability = analysis.vocalProbability
             headBeats = analysis.headBeats.map(StoredBeatSide.init)
             tailBeats = analysis.tailBeats.map(StoredBeatSide.init)
+            levelWindows = analysis.levelWindows.map(StoredCurveWindow.init)
         }
 
         init(from decoder: Decoder) throws {
@@ -247,6 +249,7 @@ public final class AutomixAnalysisStore: @unchecked Sendable {
             vocalProbability = try c.decodeIfPresent(Double.self, forKey: .vocalProbability) ?? 0
             headBeats = try c.decodeIfPresent(StoredBeatSide.self, forKey: .headBeats)
             tailBeats = try c.decodeIfPresent(StoredBeatSide.self, forKey: .tailBeats)
+            levelWindows = try c.decodeIfPresent([StoredCurveWindow].self, forKey: .levelWindows) ?? []
         }
 
         func toAnalysis(trackId: String) -> TrackAnalysis {
@@ -278,8 +281,25 @@ public final class AutomixAnalysisStore: @unchecked Sendable {
                 vocalProbability: vocalProbability,
                 headBeats: headBeats?.side,
                 tailBeats: tailBeats?.side,
-                vocalWindows: TrackAnalysis.derivedVocalWindows(energyCurve: curve, vocalActivityMask: vocalActivityMask)
+                vocalWindows: TrackAnalysis.derivedVocalWindows(energyCurve: curve, vocalActivityMask: vocalActivityMask),
+                levelWindows: levelWindows.map(\.window)
             )
+        }
+    }
+
+    struct StoredCurveWindow: Codable, Equatable {
+        var startTime: Double
+        var frameRate: Double
+        var values: [Float]
+
+        init(_ window: CurveWindow) {
+            startTime = window.startTime.isFinite ? window.startTime : 0
+            frameRate = window.frameRate.isFinite ? window.frameRate : automixLevelFrameRate
+            values = window.values.map { $0.isFinite ? $0 : 0 }
+        }
+
+        var window: CurveWindow {
+            CurveWindow(startTime: startTime, frameRate: frameRate, values: values)
         }
     }
 

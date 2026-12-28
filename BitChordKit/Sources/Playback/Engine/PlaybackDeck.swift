@@ -302,7 +302,10 @@ final class PlaybackDeck: TransitionDeck {
             return
         }
         let ahead = end - (now.isNumeric ? now.seconds : 0)
-        guard ahead >= (rebuffering ? Self.resumeBuffer : Self.startBuffer), end > (startedOnBufferEnd ?? -1) else { return }
+        let duration = entry.playerItem.duration
+        let reachedEnd = duration.isNumeric && duration.seconds > 0 && end >= duration.seconds - 0.1
+        let threshold = rebuffering ? Self.resumeBuffer : Self.startBuffer
+        guard ahead >= threshold || reachedEnd, end > (startedOnBufferEnd ?? -1) else { return }
         startedOnBufferEnd = end
         PlaybackLog.debug("\(entry.item.id): starting on \(String(format: "%.1f", ahead))s buffered rather than waiting "
             + "for the stream to look fast enough" + (rebuffering ? " (after a stall)" : ""), about: entry.item.trackID)

@@ -419,7 +419,9 @@ final class ReplayEnrichmentTests: XCTestCase {
         gate.set(true)
         enrichment.drainArtistsIfNeeded()
         await waitUntil("tag lookup completes after gate reopens") {
-            tagCalls.all == ["Missing Artist"] && facts.pendingArtists.isEmpty
+            tagCalls.all == ["Missing Artist"]
+                && facts.pendingArtists.isEmpty
+                && facts.replayGenres(for: "Missing Artist") == ["Indie"]
         }
         XCTAssertEqual(cardCalls.all, ["Missing Artist"], "completed card miss must not be requested again on resume")
         XCTAssertEqual(facts.replayGenres(for: "Missing Artist"), ["Indie"])

@@ -59,6 +59,28 @@ final class AutomixAnalysisStoreTests: XCTestCase {
         XCTAssertFalse(loaded.vocalWindows.flatMap(\.values).contains(TrackAnalysis.unknownVocalValue))
     }
 
+    func testARoundTripPreservesLevelWindowsAndSoundBoundariesBeyondContentEnd() throws {
+        let store = try makeStore()
+        var fresh = AnalysisFixtures.track(id: "level-bounds")
+        fresh.duration = 240
+        fresh.contentEndTime = 220
+        fresh.levelWindows = [
+            CurveWindow(startTime: 0, frameRate: 10, values: [0, 0, 0, 0.8, 0.9]),
+            CurveWindow(startTime: 239.0, frameRate: 10, values: [0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0, 0, 0, 0]),
+        ]
+        let expectedStart = try XCTUnwrap(MixPlanner.soundStart(fresh))
+        let expectedEnd = try XCTUnwrap(MixPlanner.soundEnd(fresh, durationSec: fresh.duration))
+        XCTAssertEqual(expectedStart, 0.3, accuracy: 1e-6)
+        XCTAssertEqual(expectedEnd, 239.6, accuracy: 1e-6)
+        XCTAssertGreaterThan(expectedEnd, fresh.contentEndTime)
+
+        store.save("level-bounds", fresh)
+        let loaded = try XCTUnwrap(AutomixAnalysisStore(directory: store.directory).load("level-bounds"))
+        XCTAssertEqual(loaded.levelWindows, fresh.levelWindows)
+        XCTAssertEqual(MixPlanner.soundStart(loaded), expectedStart)
+        XCTAssertEqual(MixPlanner.soundEnd(loaded, durationSec: loaded.duration), expectedEnd)
+    }
+
     func testAResultWithoutATempoIsNotStored() throws {
         let store = try makeStore()
         store.save("x", TrackAnalysis(status: TrackAnalysis.statusReady, trackId: "x", duration: 200))

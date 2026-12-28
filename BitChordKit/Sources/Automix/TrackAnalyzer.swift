@@ -553,7 +553,8 @@ public final class TrackAnalyzer: @unchecked Sendable {
             introEndTime: entry?.introEndTime ?? 0,
             mixInTime: entry?.mixInTime ?? 0,
             mixInCandidates: entry?.mixInCandidates ?? [],
-            headBeats: Self.beatSide(grid)
+            headBeats: Self.beatSide(grid),
+            levelWindows: head.levelWindow.map { [$0] } ?? []
         )
     }
 
@@ -566,6 +567,7 @@ public final class TrackAnalyzer: @unchecked Sendable {
 
     private struct Structural {
         var features: TrackFeatures.Features?
+        var levelWindows: [CurveWindow] = []
         var decodedShort = false
     }
 
@@ -608,16 +610,17 @@ public final class TrackAnalyzer: @unchecked Sendable {
             return Structural(decodedShort: true)
         }
 
-        let features = await onWorker { () -> TrackFeatures.Features? in
+        let (features, levelWindow) = await onWorker { () -> (TrackFeatures.Features?, CurveWindow?) in
+            let level = Self.levelWindow(samples: pcm.samples, sampleRate: pcm.sampleRate, startTime: pcm.startSeconds)
             let samples: [Float]?
             if abs(pcm.sampleRate - TrackFeatures.sampleRate) > 1 {
                 samples = AutomixResampler.resample(pcm.samples, from: pcm.sampleRate, to: TrackFeatures.sampleRate)
             } else {
                 samples = pcm.samples
             }
-            return samples.flatMap { TrackFeatures.analyze($0, durationSeconds: effectiveDuration) }
+            return (samples.flatMap { TrackFeatures.analyze($0, durationSeconds: effectiveDuration) }, level)
         }
-        return Structural(features: features)
+        return Structural(features: features, levelWindows: levelWindow.map { [$0] } ?? [])
     }
 
     /// The whole-track pass. A nil analysis means "not now, try again".
@@ -705,8 +708,32 @@ public final class TrackAnalyzer: @unchecked Sendable {
             vocalProbability: features.vocalProbability,
             headBeats: Self.beatSide(headGrid),
             tailBeats: Self.beatSide(tailGrid),
-            vocalWindows: TrackAnalysis.derivedVocalWindows(energyCurve: features.energyCurve, vocalActivityMask: vocalMask)
+            vocalWindows: TrackAnalysis.derivedVocalWindows(energyCurve: features.energyCurve, vocalActivityMask: vocalMask),
+            levelWindows: structural.levelWindows
         ))
+    }
+
+    /// Reduces mono PCM to a 10 Hz normalized RMS level window matching `automixLevelFromRms`.
+    static func levelWindow(samples: [Float], sampleRate: Double, startTime: Double) -> CurveWindow? {
+        guard !samples.isEmpty, sampleRate.isFinite, sampleRate > 0, startTime.isFinite else { return nil }
+        let frameRate = automixLevelFrameRate
+        let hop = max(1, Int((sampleRate / frameRate).rounded()))
+        var values: [Float] = []
+        values.reserveCapacity((samples.count + hop - 1) / hop)
+        var offset = 0
+        while offset < samples.count {
+            let end = min(offset + hop, samples.count)
+            var sumSquares = 0.0
+            for index in offset..<end {
+                let s = Double(samples[index])
+                sumSquares += s * s
+            }
+            let rms = sqrt(sumSquares / Double(end - offset))
+            values.append(Float(automixLevelFromRms(rms)))
+            offset = end
+        }
+        guard !values.isEmpty else { return nil }
+        return CurveWindow(startTime: startTime, frameRate: frameRate, values: values)
     }
 
     private static func beatSide(_ grid: BeatTracker.Grid?) -> BeatSide? {
@@ -726,6 +753,7 @@ public final class TrackAnalyzer: @unchecked Sendable {
         /// What was actually decoded, which for a partially cached file is not what was asked for.
         var seconds: Double
         var features: TrackFeatures.Features?
+        var levelWindow: CurveWindow?
     }
 
     /// Decodes one stereo region and runs both models over it, returning only their results. The
@@ -755,7 +783,7 @@ public final class TrackAnalyzer: @unchecked Sendable {
         return await onWorker { () -> Region in
             // The full-rate mono downmix is the largest single allocation here and is read exactly
             // twice, so both of its readers are fed inside one scope that releases it.
-            let (forModel, derived) = Self.regionInputs(
+            let (forModel, derived, levelWindow) = Self.regionInputs(
                 stereo,
                 seconds: seconds,
                 deriveFeatures: deriveFeatures,
@@ -765,7 +793,8 @@ public final class TrackAnalyzer: @unchecked Sendable {
                 grid: forModel.flatMap { tracker.track($0, offsetSeconds: stereo.startSeconds) },
                 vocalMask: features.flatMap { Self.vocalMask(stereo, features: $0, actualStart: stereo.startSeconds, vocals: vocals) },
                 seconds: seconds,
-                features: derived
+                features: derived,
+                levelWindow: levelWindow
             )
         }
     }
@@ -775,7 +804,7 @@ public final class TrackAnalyzer: @unchecked Sendable {
         seconds: Double,
         deriveFeatures: Bool,
         modelInput: Bool
-    ) -> (forModel: [Float]?, derived: TrackFeatures.Features?) {
+    ) -> (forModel: [Float]?, derived: TrackFeatures.Features?, levelWindow: CurveWindow?) {
         var mono = [Float](repeating: 0, count: stereo.left.count)
         for index in mono.indices { mono[index] = (stereo.left[index] + stereo.right[index]) * 0.5 }
         // Not made at all without a beat model to read it: the resample is a full pass over the
@@ -789,13 +818,15 @@ public final class TrackAnalyzer: @unchecked Sendable {
             forModel = mono
         }
         var derived: TrackFeatures.Features?
+        var levelWindow: CurveWindow?
         if deriveFeatures {
+            levelWindow = Self.levelWindow(samples: mono, sampleRate: stereo.sampleRate, startTime: stereo.startSeconds)
             let forFeatures = abs(stereo.sampleRate - TrackFeatures.sampleRate) > 1
                 ? AutomixResampler.resample(mono, from: stereo.sampleRate, to: TrackFeatures.sampleRate)
                 : mono
             derived = forFeatures.flatMap { TrackFeatures.analyze($0, durationSeconds: seconds) }
         }
-        return (forModel, derived)
+        return (forModel, derived, levelWindow)
     }
 
     /// A vocal-presence value for every point on the energy curve, filled only where the model

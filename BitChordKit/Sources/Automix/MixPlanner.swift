@@ -579,15 +579,8 @@ public enum MixPlanner {
             exportedOutBPM = 0
             exportedInBPM = 0
         }
-        let incomingFilterCurve: [TransitionFilterPoint]
-        let outgoingFilterCurve: [TransitionFilterPoint]
-        if style.id == .filterHandover {
-            incomingFilterCurve = filterCurve(for: style.into)
-            outgoingFilterCurve = filterCurve(for: style.out)
-        } else {
-            incomingFilterCurve = []
-            outgoingFilterCurve = []
-        }
+        let incomingFilterCurve = filterCurve(for: style.into)
+        let outgoingFilterCurve = filterCurve(for: style.out)
         return TransitionPlan(
             markerVisible: style.id != .seam,
             reason: plan.describe,
