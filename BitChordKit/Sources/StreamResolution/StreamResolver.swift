@@ -410,7 +410,9 @@ public actor StreamResolver {
            let stream = await hedgedFirst(videoId, selection: selection, delay: delay) {
             return stream
         }
-        guard generation == sessionGeneration else { throw CancellationError() }
+        guard generation == sessionGeneration else {
+            throw StreamResolutionError.noPlayableStream(detail: "network changed during resolve")
+        }
         var skip: Set<String> = []
         // A stream was offered at some point in this walk; a later "permanent" answer from
         // another client then describes that client, not the track.
@@ -465,7 +467,9 @@ public actor StreamResolver {
                 if let permanent, !sawStream {
                     let signedIn = await auth?.streamAuthSession() != nil
                     let reason = permanent.message(signedIn: signedIn)
-                    guard generation == sessionGeneration && routeGen == routeGeneration else { throw CancellationError() }
+                    guard generation == sessionGeneration && routeGen == routeGeneration else {
+                        throw StreamResolutionError.noPlayableStream(detail: "network changed during resolve")
+                    }
                     rememberUnplayable(videoId, reason: reason)
                     streamLog.warning("\(videoId, privacy: .public) is not playable: \(reason, privacy: .public); not asking again for \(Int(self.configuration.unplayableTTL / 60)) minutes")
                     throw StreamResolutionError.permanentlyUnplayable(reason: reason)

@@ -261,18 +261,10 @@ final class PlaybackDeck: TransitionDeck {
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.seekFinished(entry) } }
             }
         }
-        entry.playerItem.audioTimePitchAlgorithm = Self.timePitchAlgorithm(for: player.defaultRate)
         player.insert(entry.playerItem, after: nil)
         player.volume = storedVolume * duckGain
         updateActionAtItemEnd()
         if wantsToPlay { startPlayer() }
-    }
-
-    /// At 1× speed `.varispeed` avoids engaging the `.spectral` phase-vocoder look-back buffer
-    /// (~0.19 s), which replays already-heard audio if AVPlayer flushes its render pipeline.
-    /// Any non-1× playback or beat-match stretch switches to `.spectral` so pitch is preserved.
-    static func timePitchAlgorithm(for rate: Float) -> AVAudioTimePitchAlgorithm {
-        abs(rate - 1) > 0.001 ? .spectral : .varispeed
     }
 
     /// Starts the player without forcing rendering on an unbuffered, `.unknown` resource-loader
@@ -387,7 +379,6 @@ final class PlaybackDeck: TransitionDeck {
         removeQueued()
         guard let current, player.canInsert(entry.playerItem, after: current.playerItem) else { return }
         queued = entry
-        entry.playerItem.audioTimePitchAlgorithm = Self.timePitchAlgorithm(for: player.defaultRate)
         watch(entry)
         player.insert(entry.playerItem, after: current.playerItem)
         updateActionAtItemEnd()
@@ -541,13 +532,6 @@ final class PlaybackDeck: TransitionDeck {
         get { player.defaultRate }
         set {
             player.defaultRate = newValue
-            let algorithm = Self.timePitchAlgorithm(for: newValue)
-            if let current, current.playerItem.audioTimePitchAlgorithm != algorithm {
-                current.playerItem.audioTimePitchAlgorithm = algorithm
-            }
-            if let queued, queued.playerItem.audioTimePitchAlgorithm != algorithm {
-                queued.playerItem.audioTimePitchAlgorithm = algorithm
-            }
             // A fade's finish restores the rate the player usually has already: nothing to set then.
             if player.rate != 0, player.rate != newValue { player.rate = newValue }
         }

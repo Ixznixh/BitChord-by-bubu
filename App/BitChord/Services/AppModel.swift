@@ -464,7 +464,9 @@ final class AppModel {
     nonisolated static func streamConfiguration(ceiling: PlaybackQualityCeiling, network: (any NetworkStatusProviding)? = nil) -> StreamResolver.Configuration {
         var configuration = StreamResolver.Configuration()
         configuration.catalog = streamCatalog
-        configuration.hedgeDelay = 1.5
+        // Start racing the fallback client after 250 ms so a refused signed-in web_remix probe
+        // doesn't stall cold starts for 1.5 s before trying visionOS.
+        configuration.hedgeDelay = 0.25
         // Slightly more headroom than the 6s default so slow 1-bar cellular probes still pass.
         configuration.probeTimeout = 8
         // NetworkStatus exposes interface, isExpensive, and isConstrained (no SSID/BSSID without

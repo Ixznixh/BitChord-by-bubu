@@ -66,6 +66,10 @@ extension AudioPlayerEngine {
                 self.isLoadingItem = false
                 self.entryBecameCurrent(entry)
             } catch is CancellationError {
+                guard !Task.isCancelled, generation == self.loadGeneration else { return }
+                self.isLoadingItem = false
+                self.updatePlayingState()
+                self.handleFailure(itemID: item.id, error: URLError(.cancelled))
                 return
             } catch {
                 guard generation == self.loadGeneration else { return }
@@ -98,8 +102,8 @@ extension AudioPlayerEngine {
         let format = if let track { await AudioTrackFormat.load(track) } else { AudioTrackFormat() }
         try Task.checkCancellation()
         let playerItem = AVPlayerItem(asset: asset)
-        // Use zero-latency bypass at 1× speed and spectral pitch preservation when stretched.
-        playerItem.audioTimePitchAlgorithm = PlaybackDeck.timePitchAlgorithm(for: deck.rate)
+        // Speed changes keep the pitch; spectral is the algorithm meant for music.
+        playerItem.audioTimePitchAlgorithm = .spectral
         let entry = DeckEntry(
             item: item,
             playerItem: playerItem,
