@@ -607,6 +607,18 @@ public enum MixPlanner {
         )
     }
 
+    private static func laneIsEased(_ keys: [MixKey]?, between a: Double, and b: Double) -> Bool {
+        guard let keys, keys.count >= 2 else { return false }
+        for i in 1..<keys.count {
+            let prev = keys[i - 1]
+            let curr = keys[i]
+            if curr.at > a && prev.at < b && curr.ease != .linear {
+                return true
+            }
+        }
+        return false
+    }
+
     private static func filterCurve(for lanes: [MixLane: [MixKey]]) -> [TransitionFilterPoint] {
         let lpKeys = lanes[.lp]
         let hpKeys = lanes[.hp]
@@ -614,7 +626,20 @@ public enum MixPlanner {
         lpKeys?.forEach { stops.insert($0.at) }
         hpKeys?.forEach { stops.insert($0.at) }
         guard !stops.isEmpty else { return [] }
-        return stops.sorted().map { progress in
+        let sorted = stops.sorted()
+        var expanded: [Double] = [sorted[0]]
+        let subdivisions = 16
+        for i in 1..<sorted.count {
+            let a = sorted[i - 1]
+            let b = sorted[i]
+            if b > a && (laneIsEased(lpKeys, between: a, and: b) || laneIsEased(hpKeys, between: a, and: b)) {
+                for step in 1..<subdivisions {
+                    expanded.append(a + (b - a) * Double(step) / Double(subdivisions))
+                }
+            }
+            expanded.append(b)
+        }
+        return expanded.map { progress in
             TransitionFilterPoint(
                 progress: progress,
                 lowPassHz: MixStyles.laneValue(.lp, keys: lpKeys, at: progress),

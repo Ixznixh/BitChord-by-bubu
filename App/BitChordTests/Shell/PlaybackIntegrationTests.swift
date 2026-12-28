@@ -206,6 +206,35 @@ final class AutomixPlannerWiringTests: XCTestCase {
         XCTAssertTrue(spec.isRealMix)
     }
 
+    func testFilterSweepPreservesEasedSegmentsThroughTransitionSpec() throws {
+        let style = MixStyles.style(.filterSweep)
+        let mixPlan = MixPlan(
+            style: style,
+            decision: MixDecision(style: style, selected: .filterSweep, strategy: "groove", why: "test"),
+            facts: PairFacts(
+                haveAnalysis: true, outGrid: true, beatLocked: true, keysClash: false, vocalClash: false,
+                soft: false, strongEntry: false, runwaySec: 20, barsAvailable: 8, outId: "a", inId: "b"
+            ),
+            mixOutSec: 180,
+            mixInSec: 0,
+            inStartDelaySec: 0,
+            durationSec: 16,
+            rate: 1,
+            bars: 8,
+            beatSec: 0.5,
+            bassSwapAt: 0.5,
+            outBpm: 120,
+            inBpm: 120
+        )
+        let plan = MixPlanner.toTransitionPlan(mixPlan)
+        let spec = try XCTUnwrap(AutomixTransitionPlanner.spec(for: plan, currentState: .analysed, nextState: .analysed))
+        // Sampled inside eased segments: outgoing HP (.in from 0.5→1.0) and incoming LP (.out from 0→0.6).
+        let outExpected = Float(MixStyles.value(style, outgoing: true, lane: .hp, at: 0.75))
+        let inExpected = Float(MixStyles.value(style, outgoing: false, lane: .lp, at: 0.3))
+        XCTAssertEqual(spec.filters.cutoffs(at: 0.75).outgoing.highPassHz, outExpected, accuracy: 1)
+        XCTAssertEqual(spec.filters.cutoffs(at: 0.3).incoming.lowPassHz, inExpected, accuracy: 20)
+    }
+
     func testThePlannerIsWiredIntoTheEngineAndCarriesTheCueAndRate() async throws {
         // End to end through the real engine: Automix on, the planner answers with a cued,
         // stretched blend, and the incoming track opens at its cue.

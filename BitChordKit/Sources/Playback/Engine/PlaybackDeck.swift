@@ -302,8 +302,10 @@ final class PlaybackDeck: TransitionDeck {
             return
         }
         let ahead = end - (now.isNumeric ? now.seconds : 0)
-        let duration = entry.playerItem.duration
-        let reachedEnd = duration.isNumeric && duration.seconds > 0 && end >= duration.seconds - 0.1
+        // Use the entry's full duration and exclude arriving segmented items so a partial
+        // AVPlayerItem duration cannot masquerade as the real end of the track.
+        let reachedEnd = !entry.isStillArriving
+            && (entry.duration.map { $0 > 0 && end >= $0 - 0.1 } ?? false)
         let threshold = rebuffering ? Self.resumeBuffer : Self.startBuffer
         guard ahead >= threshold || reachedEnd, end > (startedOnBufferEnd ?? -1) else { return }
         startedOnBufferEnd = end
