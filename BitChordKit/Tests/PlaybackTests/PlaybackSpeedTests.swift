@@ -18,13 +18,15 @@ final class PlaybackSpeedTests: EngineTestCase {
         XCTAssertEqual(deck.player.defaultRate, 1.5, accuracy: 0.001, "play() after a pause keeps the speed")
         XCTAssertEqual(deck.current?.playerItem.audioTimePitchAlgorithm, .spectral)
 
-        // The playhead covers about 1.5 s of the track per second.
+        // Let the pre-effects tap and .spectral time-pitch pipeline drain the 1.0× buffer
+        // before measuring steady-state speed.
+        await pause(for: 0.6)
         let start = h.engine.position
         let clock = Date()
-        await pause(for: 1.0)
+        await pause(for: 1.5)
         let covered = h.engine.position - start
         let elapsed = Date().timeIntervalSince(clock)
-        XCTAssertEqual(covered / elapsed, 1.5, accuracy: 0.25)
+        XCTAssertEqual(covered / elapsed, 1.5, accuracy: 0.25, "covered=\(covered) elapsed=\(elapsed)")
 
         // The lock screen extrapolates at the new rate.
         XCTAssertEqual(h.nowPlaying.info?[MPNowPlayingInfoPropertyPlaybackRate] as? Double ?? 0, 1.5, accuracy: 0.001)
