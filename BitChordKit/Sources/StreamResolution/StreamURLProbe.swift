@@ -1,3 +1,4 @@
+import BitChordCore
 import Foundation
 
 /// Reads from a URL before trusting it. Port of `StreamResolver.probe`.
@@ -66,9 +67,10 @@ struct StreamURLProbe: Sendable {
         let session = self.session
         let timeout = self.timeout
 
+        let finalRequest = request
         do {
             return try await withStreamTimeout(timeout) {
-                await Self.read(request, url: url, range: range, videoId: videoId, session: session)
+                await Self.read(finalRequest, url: url, range: range, videoId: videoId, session: session)
             }
         } catch is StreamTimeoutError {
             streamLog.warning("probe timed out after \(timeout, privacy: .public)s")
