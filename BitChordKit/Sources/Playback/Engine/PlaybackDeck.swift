@@ -203,6 +203,13 @@ final class PlaybackDeck: TransitionDeck {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self else { return }
+                    if self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+                       self.wantsToPlay,
+                       let entry = self.current,
+                       entry.playerItem.status == .readyToPlay {
+                        let reason = self.player.reasonForWaitingToPlay?.rawValue ?? "none"
+                        PlaybackLog.debug("\(entry.item.id): waiting at \(String(format: "%.2f", self.position))s reason=\(reason) [\(entry.loadedDescription)]", about: entry.item.trackID)
+                    }
                     self.startIfBuffered()
                     self.onEvent?(self, .timeControlChanged)
                 }
@@ -254,20 +261,38 @@ final class PlaybackDeck: TransitionDeck {
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.seekFinished(entry) } }
             }
         }
+        entry.playerItem.audioTimePitchAlgorithm = Self.timePitchAlgorithm(for: player.defaultRate)
         player.insert(entry.playerItem, after: nil)
         player.volume = storedVolume * duckGain
         updateActionAtItemEnd()
         if wantsToPlay { startPlayer() }
     }
 
-    /// Starts the player on what it has: a track sounds as soon as its first samples decode, not
-    /// once AVPlayer judges the buffer "likely to keep up", which on a fresh stream costs a second
-    /// or more of silence after the bytes are already in. Waiting to minimise stalls stays on, so a
-    /// stall (or a start with nothing buffered yet) waits and shows as buffering; what ends that
-    /// wait is ``startIfBuffered()``, not AVPlayer's guess at the link.
+    /// At 1× speed `.varispeed` avoids engaging the `.spectral` phase-vocoder look-back buffer
+    /// (~0.19 s), which replays already-heard audio if AVPlayer flushes its render pipeline.
+    /// Any non-1× playback or beat-match stretch switches to `.spectral` so pitch is preserved.
+    static func timePitchAlgorithm(for rate: Float) -> AVAudioTimePitchAlgorithm {
+        abs(rate - 1) > 0.001 ? .spectral : .varispeed
+    }
+
+    /// Starts the player without forcing rendering on an unbuffered, `.unknown` resource-loader
+    /// item: until it reaches `.readyToPlay` with ``startBuffer`` in hand (or reports likely to
+    /// keep up), `player.rate = rate` lets AVPlayer wait and ``startIfBuffered()`` starts it the
+    /// moment ``startBuffer`` is ready.
     private func startPlayer() {
         player.automaticallyWaitsToMinimizeStalling = true
-        player.playImmediately(atRate: player.defaultRate > 0 ? player.defaultRate : 1)
+        let rate = player.defaultRate > 0 ? player.defaultRate : 1
+        if let entry = current, !entry.asset.isStreamingPlaylist {
+            let readyAndBuffered = entry.playerItem.status == .readyToPlay
+                && (entry.playerItem.isPlaybackLikelyToKeepUp
+                    || entry.playerItem.isPlaybackBufferFull
+                    || loadedAhead(of: entry) >= Self.startBuffer)
+            if !readyAndBuffered {
+                player.rate = rate
+                return
+            }
+        }
+        player.playImmediately(atRate: rate)
     }
 
     /// Audio in hand before a stream that is waiting on its bytes is started anyway, and after a
@@ -362,6 +387,7 @@ final class PlaybackDeck: TransitionDeck {
         removeQueued()
         guard let current, player.canInsert(entry.playerItem, after: current.playerItem) else { return }
         queued = entry
+        entry.playerItem.audioTimePitchAlgorithm = Self.timePitchAlgorithm(for: player.defaultRate)
         watch(entry)
         player.insert(entry.playerItem, after: current.playerItem)
         updateActionAtItemEnd()
@@ -515,6 +541,13 @@ final class PlaybackDeck: TransitionDeck {
         get { player.defaultRate }
         set {
             player.defaultRate = newValue
+            let algorithm = Self.timePitchAlgorithm(for: newValue)
+            if let current, current.playerItem.audioTimePitchAlgorithm != algorithm {
+                current.playerItem.audioTimePitchAlgorithm = algorithm
+            }
+            if let queued, queued.playerItem.audioTimePitchAlgorithm != algorithm {
+                queued.playerItem.audioTimePitchAlgorithm = algorithm
+            }
             // A fade's finish restores the rate the player usually has already: nothing to set then.
             if player.rate != 0, player.rate != newValue { player.rate = newValue }
         }
@@ -775,6 +808,7 @@ final class PlaybackDeck: TransitionDeck {
             center.addObserver(forName: AVPlayerItem.playbackStalledNotification, object: entry.playerItem, queue: .main) { [weak self, weak entry] _ in
                 MainActor.assumeIsolated {
                     guard let self, let entry else { return }
+                    PlaybackLog.debug("\(entry.item.id): playback stalled at \(String(format: "%.2f", self.position))s [\(entry.loadedDescription)]", about: entry.item.trackID)
                     if entry === self.current { self.rebuffering = true }
                     self.onEvent?(self, .stalled(entry))
                 }

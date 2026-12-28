@@ -59,6 +59,21 @@ final class PlaybackSpeedTests: EngineTestCase {
         XCTAssertEqual(h.engine.deck(h.engine.activeDeckID).player.rate, 0.5, accuracy: 0.001)
     }
 
+    func testTimePitchAlgorithmUsesZeroLatencyBypassAtNormalSpeed() async throws {
+        let item = try tone(4, name: "speed-normal-bypass")
+        let h = harness(queue: [item])
+        h.engine.load(item, playWhenReady: true)
+        await waitUntil("playing") { h.engine.isPlaying }
+        let deck = h.engine.deck(h.engine.activeDeckID)
+        XCTAssertEqual(deck.current?.playerItem.audioTimePitchAlgorithm, .varispeed)
+
+        h.engine.rate = 1.25
+        XCTAssertEqual(deck.current?.playerItem.audioTimePitchAlgorithm, .spectral)
+
+        h.engine.rate = 1.0
+        XCTAssertEqual(deck.current?.playerItem.audioTimePitchAlgorithm, .varispeed)
+    }
+
     func testASpeedChangeMidTransitionLandsWhenItFinishes() async throws {
         let first = try tone(3, name: "speed-xfade-1")
         let second = try tone(5, frequency: 550, name: "speed-xfade-2")

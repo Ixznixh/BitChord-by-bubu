@@ -98,8 +98,8 @@ extension AudioPlayerEngine {
         let format = if let track { await AudioTrackFormat.load(track) } else { AudioTrackFormat() }
         try Task.checkCancellation()
         let playerItem = AVPlayerItem(asset: asset)
-        // Speed changes keep the pitch; spectral is the algorithm meant for music.
-        playerItem.audioTimePitchAlgorithm = .spectral
+        // Use zero-latency bypass at 1× speed and spectral pitch preservation when stretched.
+        playerItem.audioTimePitchAlgorithm = PlaybackDeck.timePitchAlgorithm(for: deck.rate)
         let entry = DeckEntry(
             item: item,
             playerItem: playerItem,
