@@ -170,13 +170,6 @@ final class StreamResolverTests: XCTestCase {
     }
 
     func testOfflineFlapPreservesCachedStreamAndOnlineSwitchInvalidatesIt() async throws {
-        final class RouteBox: @unchecked Sendable {
-            private let lock = NSLock()
-            private var value: String?
-            init(_ value: String?) { self.value = value }
-            func get() -> String? { lock.withLock { value } }
-            func set(_ next: String?) { lock.withLock { value = next } }
-        }
         let youtube = FakeYouTube()
         let route = RouteBox("cellular")
         let resolver = youtube.resolver(networkKey: { route.get() })
@@ -196,13 +189,6 @@ final class StreamResolverTests: XCTestCase {
     }
 
     func testOfflineErrorTriggersCooldownAndClearsOnReconnect() async throws {
-        final class RouteBox: @unchecked Sendable {
-            private let lock = NSLock()
-            private var value: String?
-            init(_ value: String?) { self.value = value }
-            func get() -> String? { lock.withLock { value } }
-            func set(_ next: String?) { lock.withLock { value = next } }
-        }
         let youtube = FakeYouTube()
         youtube.answer("VISIONOS", StreamStubResponse(error: URLError(.notConnectedToInternet)))
         youtube.answer("ANDROID_VR", StreamStubResponse(error: URLError(.notConnectedToInternet)))
@@ -236,13 +222,6 @@ final class StreamResolverTests: XCTestCase {
     }
 
     func testOfflineFlapDoesNotUnbenchRefusedClient() async throws {
-        final class RouteBox: @unchecked Sendable {
-            private let lock = NSLock()
-            private var value: String?
-            init(_ value: String?) { self.value = value }
-            func get() -> String? { lock.withLock { value } }
-            func set(_ next: String?) { lock.withLock { value = next } }
-        }
         let youtube = FakeYouTube()
         youtube.media("VISIONOS", StreamStubResponse(status: 403, headers: ["Content-Type": "text/plain"]))
         let route = RouteBox("cellular")
@@ -262,13 +241,6 @@ final class StreamResolverTests: XCTestCase {
     }
 
     func testPreReconnectOfflineWalkDoesNotRestoreCooldown() async throws {
-        final class RouteBox: @unchecked Sendable {
-            private let lock = NSLock()
-            private var value: String?
-            init(_ value: String?) { self.value = value }
-            func get() -> String? { lock.withLock { value } }
-            func set(_ next: String?) { lock.withLock { value = next } }
-        }
         let startedStale = DispatchSemaphore(value: 0)
         let releaseStale = DispatchSemaphore(value: 0)
         defer { releaseStale.signal() }
@@ -658,6 +630,15 @@ final class StreamResolverTests: XCTestCase {
         let sts = await resolver.signatureTimestamp()
         XCTAssertEqual(sts, 20717)
     }
+}
+
+/// Thread-safe mutable route key shared across resolver tests.
+private final class RouteBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: String?
+    init(_ value: String?) { self.value = value }
+    func get() -> String? { lock.withLock { value } }
+    func set(_ next: String?) { lock.withLock { value = next } }
 }
 
 /// Records warm-ups; mints nothing.
