@@ -137,10 +137,11 @@ enum AudioTap {
     /// A tap calling into `context`, or nil if the system refused one — playback then simply runs
     /// unprocessed.
     ///
-    /// Pre-effects: runs on decoded source PCM before AVPlayer's `.spectral` time-pitch stage and
-    /// any post-effects system audio graph. On iOS 27 a post-effects tap behind `.spectral` let
-    /// 60-160 ms escape on start before flushing ~260 ms to silence and rewinding ~420 ms back to
-    /// 0.000 s. `AVPlayer.volume` still applies after the tap.
+    /// Post-effects: runs after AVPlayer's `.spectral` time-pitch stage so seeks and mid-play rate
+    /// changes don't lag behind a ~0.5 s pre-effects buffer or trigger FigPlaybackBoss -12371 on
+    /// post-seek / stall-reopen starts (seen in CrossfadePlaybackTests and ShortEndTests).
+    /// Start-of-track priming is handled by `PlaybackDeck.startPlayer()` (`player.rate`) and
+    /// `AVPlayer.preroll(atRate:)` in `startIfBuffered()`. `AVPlayer.volume` applies after the tap.
     static func make(context: TapContext) -> MTAudioProcessingTap? {
         let retained = Unmanaged.passRetained(context)
         var callbacks = MTAudioProcessingTapCallbacks(
@@ -153,7 +154,7 @@ enum AudioTap {
             process: tapProcess
         )
         var tap: MTAudioProcessingTap?
-        let status = MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks, kMTAudioProcessingTapCreationFlag_PreEffects, &tap)
+        let status = MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks, kMTAudioProcessingTapCreationFlag_PostEffects, &tap)
         guard status == noErr, let tap else {
             retained.release()
             return nil
