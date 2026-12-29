@@ -175,6 +175,9 @@ final class PlaybackDeck: TransitionDeck {
     private var prerolled = false
     /// Item currently being prerolled by ``startIfBuffered()`` before `playImmediately(atRate:)`.
     private var startPrerollEntry: ObjectIdentifier?
+    /// True after ``start(inStepWith:at:margin:)`` schedules a host-time start until normal
+    /// transport takes over (`startPlayer()`, `pause()`, `seek(to:)`, `detachAll()`, or `retire()`).
+    private var startedAtHostTime = false
     private var filter = TransitionFilterCutoffs.open
     /// The current entry has stalled since it started (or was last sought): it then waits for
     /// ``resumeBuffer`` rather than ``startBuffer`` before it is started again.
@@ -275,6 +278,7 @@ final class PlaybackDeck: TransitionDeck {
     /// Resource-loader streams that stay waiting are started by ``startIfBuffered()`` after a
     /// preroll.
     private func startPlayer() {
+        startedAtHostTime = false
         player.automaticallyWaitsToMinimizeStalling = true
         let rate = player.defaultRate > 0 ? player.defaultRate : 1
         if let entry = current, !entry.asset.isStreamingPlaylist {
@@ -504,6 +508,7 @@ final class PlaybackDeck: TransitionDeck {
     }
 
     private func detachAll() {
+        startedAtHostTime = false
         if startPrerollEntry != nil {
             player.cancelPendingPrerolls()
             startPrerollEntry = nil
@@ -605,6 +610,7 @@ final class PlaybackDeck: TransitionDeck {
         guard rate > 0, player.defaultRate > 0, wait >= margin else { return false }
         wantsToPlay = true
         prerolling = false
+        startedAtHostTime = true
         // Required for a synchronized start (AVPlayer raises otherwise); back on with the next play().
         player.automaticallyWaitsToMinimizeStalling = false
         player.setRate(player.defaultRate, time: .invalid, atHostTime: CMTimeAdd(hostNow, CMTime(seconds: wait, preferredTimescale: 1_000_000_000)))
@@ -613,6 +619,7 @@ final class PlaybackDeck: TransitionDeck {
 
     func pause() {
         wantsToPlay = false
+        startedAtHostTime = false
         if startPrerollEntry != nil {
             player.cancelPendingPrerolls()
             startPrerollEntry = nil
@@ -633,21 +640,31 @@ final class PlaybackDeck: TransitionDeck {
         if isHeldForBytes {
             stopHolding()
             startPlayer()
+        } else if startedAtHostTime, wantsToPlay {
+            // Seeking cancels a pending synchronized `setRate(_:time:atHostTime:)` start; pause
+            // cleanly and restore stall waiting so `seekFinished` restarts from the seek target.
+            startedAtHostTime = false
+            player.pause()
+            player.automaticallyWaitsToMinimizeStalling = true
         }
         player.seek(to: CMTime(seconds: max(time, 0), preferredTimescale: 1_000), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    self?.seekFinished(entry)
+                    self?.seekFinished(entry, finished: finished)
                     completion?(finished)
                 }
             }
         }
     }
 
-    private func seekFinished(_ entry: DeckEntry) {
+    private func seekFinished(_ entry: DeckEntry, finished: Bool = true) {
         guard current === entry else { return }
         pendingSeek = nil
         attemptPreroll()
+        if finished, wantsToPlay, !isHeldForBytes, player.rate == 0 {
+            PlaybackLog.debug("\(entry.item.id): restarting after seek (rate was 0)", about: entry.item.trackID)
+            startPlayer()
+        }
         startIfBuffered()
         resumeIfBytesArrived()
     }
