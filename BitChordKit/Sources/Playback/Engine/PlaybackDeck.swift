@@ -643,9 +643,11 @@ final class PlaybackDeck: TransitionDeck {
         if isHeldForBytes {
             stopHolding()
             startPlayer()
-        } else if startedAtHostTime, wantsToPlay {
-            // Seeking cancels a pending synchronized `setRate(_:time:atHostTime:)` start; pause
-            // cleanly and restore stall waiting so `seekFinished` restarts from the seek target.
+        } else if wantsToPlay,
+                  startedAtHostTime || (!entry.asset.isStreamingPlaylist && entry.playerItem.status == .readyToPlay && player.timeControlStatus != .playing) {
+            // Seeking while a deck is mid-start (or after a synchronized `atHostTime` start) can
+            // trigger FigPlaybackBoss -12371 on iOS 26/27 with a pre-effects tap; pause cleanly and
+            // restore stall waiting so `seekFinished` starts fresh from the seek target.
             startedAtHostTime = false
             player.pause()
             player.automaticallyWaitsToMinimizeStalling = true
@@ -653,20 +655,32 @@ final class PlaybackDeck: TransitionDeck {
         player.seek(to: CMTime(seconds: max(time, 0), preferredTimescale: 1_000), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    self?.seekFinished(entry, finished: finished)
+                    self?.seekFinished(entry, target: time, finished: finished)
                     completion?(finished)
                 }
             }
         }
     }
 
-    private func seekFinished(_ entry: DeckEntry, finished: Bool = true) {
+    private func seekFinished(_ entry: DeckEntry, target: TimeInterval = 0, finished: Bool = true) {
         guard current === entry else { return }
         pendingSeek = nil
         attemptPreroll()
-        if finished, wantsToPlay, !isHeldForBytes, player.rate == 0 {
-            PlaybackLog.debug("\(entry.item.id): restarting after seek (rate was 0)", about: entry.item.trackID)
-            startPlayer()
+        if finished, wantsToPlay, !isHeldForBytes {
+            if player.rate == 0 || player.timeControlStatus == .paused {
+                let rate = player.defaultRate > 0 ? player.defaultRate : 1
+                PlaybackLog.info("\(entry.item.id): restarting after seek to \(String(format: "%.2f", target))s (rate=\(player.rate) tcs=\(player.timeControlStatus.rawValue) targetRate=\(rate))", about: entry.item.trackID)
+                startedAtHostTime = false
+                player.automaticallyWaitsToMinimizeStalling = true
+                if !entry.asset.isStreamingPlaylist && target > 0.05 && entry.playerItem.status == .readyToPlay {
+                    player.playImmediately(atRate: rate)
+                } else {
+                    startPlayer()
+                }
+            } else if player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
+                let reason = player.reasonForWaitingToPlay?.rawValue ?? "none"
+                PlaybackLog.info("\(entry.item.id): seek to \(String(format: "%.2f", target))s finished waiting (rate=\(player.rate) reason=\(reason))", about: entry.item.trackID)
+            }
         }
         startIfBuffered()
         resumeIfBytesArrived()
