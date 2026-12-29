@@ -225,7 +225,7 @@ final class PlaybackDeck: TransitionDeck {
                     self.startIfBuffered()
                     if self.player.timeControlStatus == .paused {
                         self.scheduleUnexpectedPauseRecovery()
-                    } else {
+                    } else if self.player.timeControlStatus == .playing {
                         self.cancelUnexpectedPauseRecovery()
                     }
                     self.onEvent?(self, .timeControlChanged)
@@ -397,25 +397,33 @@ final class PlaybackDeck: TransitionDeck {
         unexpectedPauseRestarts = 0
     }
 
+    private func unexpectedPauseBlockReason(entry: DeckEntry) -> String? {
+        if !wantsToPlay { return "wantsToPlay=false" }
+        if current !== entry { return "current!=entry" }
+        if pendingSeek != nil { return "pendingSeek=\(String(describing: pendingSeek))" }
+        if hasEnded { return "hasEnded" }
+        if isHeldForBytes { return "heldForBytes" }
+        if startPrerollEntry != nil { return "startPrerollEntry" }
+        if prerolling { return "prerolling" }
+        if startedAtHostTime { return "startedAtHostTime" }
+        if failure != nil { return "failure" }
+        if player.currentItem !== entry.playerItem { return "player.currentItem!=entry" }
+        if entry.playerItem.status != .readyToPlay { return "itemStatus=\(entry.playerItem.status.rawValue)" }
+        if player.error != nil { return "playerError" }
+        if entry.playerItem.error != nil { return "itemError" }
+        if entry.asset.isStreamingPlaylist { return "hls" }
+        if unexpectedPauseRestarts >= Self.maxUnexpectedPauseRestarts { return "maxRestarts=\(unexpectedPauseRestarts)" }
+        if let end = entry.effectiveEnd, end > 0, position >= end - 0.1 { return "atEnd(\(position)/\(end))" }
+        return nil
+    }
+
     private func canAttemptUnexpectedPauseRecovery(entry: DeckEntry) -> Bool {
-        guard wantsToPlay,
-              current === entry,
-              pendingSeek == nil,
-              !hasEnded,
-              !isHeldForBytes,
-              startPrerollEntry == nil,
-              !prerolling,
-              !startedAtHostTime,
-              failure == nil,
-              player.currentItem === entry.playerItem,
-              entry.playerItem.status == .readyToPlay,
-              player.error == nil,
-              entry.playerItem.error == nil,
-              !entry.asset.isStreamingPlaylist,
-              unexpectedPauseRestarts < Self.maxUnexpectedPauseRestarts
-        else { return false }
-        if let end = entry.effectiveEnd, end > 0, position >= end - 0.1 { return false }
-        return true
+        unexpectedPauseBlockReason(entry: entry) == nil
+    }
+
+    var unexpectedPauseDebugSummary: String {
+        let block = current.map { unexpectedPauseBlockReason(entry: $0) ?? "none" } ?? "noCurrent"
+        return "restarts=\(unexpectedPauseRestarts) task=\(unexpectedPauseTask != nil) block=\(block) pos=\(String(format: "%.2f", position)) end=\(current?.effectiveEnd.map { String(format: "%.2f", $0) } ?? "nil")"
     }
 
     private func scheduleUnexpectedPauseRecovery(recheckAfterStart: Bool = false) {
@@ -427,7 +435,7 @@ final class PlaybackDeck: TransitionDeck {
             guard player.timeControlStatus == .paused, player.rate == 0 else { return }
         }
         unexpectedPauseTask = Task { [weak self, weak entry] in
-            try? await Task.sleep(for: .milliseconds(120))
+            try? await Task.sleep(for: .milliseconds(150))
             guard !Task.isCancelled, let self, let entry else { return }
             self.unexpectedPauseTask = nil
             guard self.canAttemptUnexpectedPauseRecovery(entry: entry),
@@ -441,6 +449,7 @@ final class PlaybackDeck: TransitionDeck {
             if attempt == 1 {
                 self.startPlayer()
             } else {
+                self.player.pause()
                 self.player.automaticallyWaitsToMinimizeStalling = true
                 self.player.playImmediately(atRate: rate)
             }
@@ -755,6 +764,7 @@ final class PlaybackDeck: TransitionDeck {
             } else if player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
                 let reason = player.reasonForWaitingToPlay?.rawValue ?? "none"
                 PlaybackLog.info("\(entry.item.id): seek to \(String(format: "%.2f", target))s finished waiting (rate=\(player.rate) reason=\(reason))", about: entry.item.trackID)
+                scheduleUnexpectedPauseRecovery(recheckAfterStart: true)
             }
         }
         startIfBuffered()

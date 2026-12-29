@@ -16,7 +16,7 @@ import XCTest
 @MainActor
 final class SignInResumeTests: XCTestCase {
     func testUncoveringTheDiscordLoginOpensTheInterruptedPageAsAGet() async throws {
-        let controller = DiscordLoginWebController()
+        let controller = DiscordLoginWebController(dataStore: .nonPersistent())
         let recorder = NavigationRecorder(original: controller) { controller.webView($0, decidePolicyFor: $1, decisionHandler: $2) }
         try await assertResumeOpensInterruptedPage(webView: controller.webView, recorder: recorder,
                                                    isTornDown: { controller.isTornDown }, cover: controller.tearDown, uncover: controller.resume) {

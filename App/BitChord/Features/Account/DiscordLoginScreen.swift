@@ -83,9 +83,13 @@ final class DiscordLoginWebController: NSObject, WKNavigationDelegate {
     @ObservationIgnored private var inFlightURL: URL?
     @ObservationIgnored private var urlObservation: NSKeyValueObservation?
 
-    override init() {
+    convenience override init() {
+        self.init(dataStore: .default())
+    }
+
+    init(dataStore: WKWebsiteDataStore) {
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .default()
+        configuration.websiteDataStore = dataStore
         // Present as Safari. A bare WKWebView's user agent has no `Version/… Safari/…`, and Discord
         // serves an unsupported-browser shell to agents it can't place (Android had the mirror-image
         // problem with its WebView tokens).

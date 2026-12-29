@@ -227,7 +227,7 @@ final class CrossfadePlaybackTests: EngineTestCase {
             let deck = h.engine.deck(h.engine.activeDeckID)
             let p = deck.player
             let item = deck.current?.playerItem
-            XCTFail("Stuck after seek: pos=\(h.engine.position) isPlaying=\(h.engine.isPlaying) wantsToPlay=\(deck.wantsToPlay) rate=\(p.rate) tcs=\(p.timeControlStatus.rawValue) wait=\(p.reasonForWaitingToPlay?.rawValue ?? "nil") pErr=\(String(describing: p.error)) itemStatus=\(item?.status.rawValue ?? -1) itemErr=\(String(describing: item?.error)) loaded=[\(deck.current?.loadedDescription ?? "")]")
+            XCTFail("Stuck after seek: pos=\(h.engine.position) isPlaying=\(h.engine.isPlaying) wantsToPlay=\(deck.wantsToPlay) rate=\(p.rate) tcs=\(p.timeControlStatus.rawValue) wait=\(p.reasonForWaitingToPlay?.rawValue ?? "nil") pErr=\(String(describing: p.error)) itemStatus=\(item?.status.rawValue ?? -1) itemErr=\(String(describing: item?.error)) loaded=[\(deck.current?.loadedDescription ?? "")] \(deck.unexpectedPauseDebugSummary)")
         }
     }
 

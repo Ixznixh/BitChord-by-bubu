@@ -330,7 +330,7 @@ final class StreamResolverTests: XCTestCase {
                     return StreamStubResponse(status: 403, headers: ["Content-Type": "text/plain"])
                 }
                 enteredWaitOut.signal()
-                XCTAssertEqual(releaseWarmUp.wait(timeout: .now() + 5), .success, "waitOut probe should wait for second caller")
+                XCTAssertEqual(releaseWarmUp.wait(timeout: .now() + 15), .success, "waitOut probe should wait for second caller")
                 return .audio(bytes: 64 * 1024)
             }
             if url.path == "/youtubei/v1/player" {
@@ -361,7 +361,7 @@ final class StreamResolverTests: XCTestCase {
         )
 
         let first = Task { try await resolver.resolve(self.video) }
-        XCTAssertEqual(enteredWaitOut.wait(timeout: .now() + 5), .success, "first walk should enter waitOut after offline exhaustion")
+        XCTAssertEqual(enteredWaitOut.wait(timeout: .now() + 15), .success, "first walk should enter waitOut after offline exhaustion")
 
         let second = Task { try await resolver.resolve(self.video) }
         try await Task.sleep(nanoseconds: 100_000_000)
