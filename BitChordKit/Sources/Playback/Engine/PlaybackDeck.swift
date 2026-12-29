@@ -281,9 +281,15 @@ final class PlaybackDeck: TransitionDeck {
     /// preroll.
     private func startPlayer() {
         startedAtHostTime = false
+        let wasPrerolled = prerolled
+        prerolled = false
+        wantsPreroll = false
         player.automaticallyWaitsToMinimizeStalling = true
         let rate = player.defaultRate > 0 ? player.defaultRate : 1
-        if let entry = current, !entry.asset.isStreamingPlaylist {
+        // A deck that already finished `AVPlayer.preroll(atRate:)` (an armed crossfade deck) has
+        // primed its decoder, tap, and `.spectral` pipeline and should start at once; unprerolled
+        // non-HLS items prime via `player.rate` to avoid the iOS 27 `playImmediately` start rewind.
+        if let entry = current, !entry.asset.isStreamingPlaylist, !wasPrerolled {
             player.rate = rate
             return
         }
@@ -443,10 +449,9 @@ final class PlaybackDeck: TransitionDeck {
         current = next
         hasEnded = false
         pendingSeek = nil
-        if startPrerollEntry != nil {
-            player.cancelPendingPrerolls()
-            startPrerollEntry = nil
-        }
+        cancelPendingPreroll()
+        wantsPreroll = false
+        prerolled = false
         forgetBuffering()
         unwatch(previous)
         player.advanceToNextItem()
@@ -501,20 +506,23 @@ final class PlaybackDeck: TransitionDeck {
         }
     }
 
-    private func resetPreroll() {
+    private func cancelPendingPreroll() {
         if prerolling || startPrerollEntry != nil { player.cancelPendingPrerolls() }
-        wantsPreroll = false
         prerolling = false
-        prerolled = false
         startPrerollEntry = nil
+    }
+
+    private func resetPreroll() {
+        cancelPendingPreroll()
+        wantsPreroll = false
+        prerolled = false
     }
 
     private func detachAll() {
         startedAtHostTime = false
-        if startPrerollEntry != nil {
-            player.cancelPendingPrerolls()
-            startPrerollEntry = nil
-        }
+        cancelPendingPreroll()
+        wantsPreroll = false
+        prerolled = false
         if let current { unwatch(current) }
         if let queued { unwatch(queued) }
         queued = nil
@@ -586,7 +594,7 @@ final class PlaybackDeck: TransitionDeck {
 
     func play() {
         wantsToPlay = true
-        prerolling = false
+        cancelPendingPreroll()
         guard current != nil, !isHeldForBytes else { return }
         if hasEnded {
             hasEnded = false
@@ -612,7 +620,9 @@ final class PlaybackDeck: TransitionDeck {
         let wait = (otherTime - CMTimebaseGetTime(timebase).seconds) / rate
         guard rate > 0, player.defaultRate > 0, wait >= margin else { return false }
         wantsToPlay = true
-        prerolling = false
+        cancelPendingPreroll()
+        wantsPreroll = false
+        prerolled = false
         startedAtHostTime = true
         // Required for a synchronized start (AVPlayer raises otherwise); back on with the next play().
         player.automaticallyWaitsToMinimizeStalling = false
@@ -623,10 +633,7 @@ final class PlaybackDeck: TransitionDeck {
     func pause() {
         wantsToPlay = false
         startedAtHostTime = false
-        if startPrerollEntry != nil {
-            player.cancelPendingPrerolls()
-            startPrerollEntry = nil
-        }
+        cancelPendingPreroll()
         stopHolding()
         player.pause()
     }
@@ -635,19 +642,15 @@ final class PlaybackDeck: TransitionDeck {
         guard let entry = current else { return }
         hasEnded = false
         pendingSeek = time
-        if startPrerollEntry != nil {
-            player.cancelPendingPrerolls()
-            startPrerollEntry = nil
-        }
+        cancelPendingPreroll()
+        prerolled = false
         forgetBuffering()
         if isHeldForBytes {
             stopHolding()
             startPlayer()
-        } else if wantsToPlay,
-                  startedAtHostTime || (!entry.asset.isStreamingPlaylist && entry.playerItem.status == .readyToPlay && player.timeControlStatus != .playing) {
-            // Seeking while a deck is mid-start (or after a synchronized `atHostTime` start) can
-            // trigger FigPlaybackBoss -12371 on iOS 26/27 with a pre-effects tap; pause cleanly and
-            // restore stall waiting so `seekFinished` starts fresh from the seek target.
+        } else if startedAtHostTime, wantsToPlay {
+            // Seeking cancels a pending synchronized `setRate(_:time:atHostTime:)` start; pause
+            // cleanly and restore stall waiting so `seekFinished` starts fresh from the seek target.
             startedAtHostTime = false
             player.pause()
             player.automaticallyWaitsToMinimizeStalling = true
@@ -670,13 +673,7 @@ final class PlaybackDeck: TransitionDeck {
             if player.rate == 0 || player.timeControlStatus == .paused {
                 let rate = player.defaultRate > 0 ? player.defaultRate : 1
                 PlaybackLog.info("\(entry.item.id): restarting after seek to \(String(format: "%.2f", target))s (rate=\(player.rate) tcs=\(player.timeControlStatus.rawValue) targetRate=\(rate))", about: entry.item.trackID)
-                startedAtHostTime = false
-                player.automaticallyWaitsToMinimizeStalling = true
-                if !entry.asset.isStreamingPlaylist && target > 0.05 && entry.playerItem.status == .readyToPlay {
-                    player.playImmediately(atRate: rate)
-                } else {
-                    startPlayer()
-                }
+                startPlayer()
             } else if player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
                 let reason = player.reasonForWaitingToPlay?.rawValue ?? "none"
                 PlaybackLog.info("\(entry.item.id): seek to \(String(format: "%.2f", target))s finished waiting (rate=\(player.rate) reason=\(reason))", about: entry.item.trackID)

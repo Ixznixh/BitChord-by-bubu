@@ -222,7 +222,13 @@ final class CrossfadePlaybackTests: EngineTestCase {
         await waitUntil("bail finished", timeout: 2) { !h.engine.isTransitioning }
         XCTAssertEqual(h.engine.currentItem?.id, second.id)
         XCTAssertEqual(h.engine.deck(h.engine.activeDeckID).volume, 1)
-        await waitUntil("playing from the seek") { h.engine.isPlaying && h.engine.position > 3 }
+        let played = await waitUntil("playing from the seek") { h.engine.isPlaying && h.engine.position > 3 }
+        if !played {
+            let deck = h.engine.deck(h.engine.activeDeckID)
+            let p = deck.player
+            let item = deck.current?.playerItem
+            XCTFail("Stuck after seek: pos=\(h.engine.position) isPlaying=\(h.engine.isPlaying) wantsToPlay=\(deck.wantsToPlay) rate=\(p.rate) tcs=\(p.timeControlStatus.rawValue) wait=\(p.reasonForWaitingToPlay?.rawValue ?? "nil") pErr=\(String(describing: p.error)) itemStatus=\(item?.status.rawValue ?? -1) itemErr=\(String(describing: item?.error)) loaded=[\(deck.current?.loadedDescription ?? "")]")
+        }
     }
 
     func testPausingMidFadeParksBothDecks() async throws {
