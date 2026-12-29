@@ -70,7 +70,7 @@ final class AppUpdateTests: XCTestCase {
     }
 
     func testDownloadPageBelongsToThisFork() {
-        XCTAssertEqual(AppUpdate.downloadURL.absoluteString, "https://github.com/Ixznixh/BitChord-iOS/releases")
+        XCTAssertEqual(AppUpdate.downloadURL.absoluteString, "https://github.com/Ixznixh/BitChord-by-bubu/releases")
     }
 
     func testFetchUsesTheSourceWithoutSendingAppData() async throws {
@@ -80,7 +80,7 @@ final class AppUpdateTests: XCTestCase {
         XCTAssertEqual(update?.buildVersion, "9")
         let request = try XCTUnwrap(stub.requests.first)
         XCTAssertEqual(stub.requests.count, 1)
-        XCTAssertEqual(request.url?.absoluteString, "https://raw.githubusercontent.com/Ixznixh/BitChord-iOS/independent-base/updates/channel.json")
+        XCTAssertEqual(request.url?.absoluteString, "https://raw.githubusercontent.com/Ixznixh/BitChord-by-bubu/independent-base/updates/channel.json")
         XCTAssertEqual(request.httpMethod, "GET")
         XCTAssertNil(request.httpBody)
         XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))

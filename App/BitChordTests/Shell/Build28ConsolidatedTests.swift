@@ -91,7 +91,7 @@ final class Build28ConsolidatedTests: XCTestCase {
     }
 
     func testPreferredDownloadURLsPrioritizeSideStoreThenAltStoreThenGitHub() {
-        let ipa = URL(string: "https://github.com/Ixznixh/BitChord-iOS/releases/download/v1.0.4-build28/BitChord-1.0.4-28.ipa")!
+        let ipa = URL(string: "https://github.com/Ixznixh/BitChord-by-bubu/releases/download/v1.0.4-build28/BitChord-1.0.4-28.ipa")!
         let urls = AppUpdateNotice.preferredDownloadURLs(for: ipa)
         XCTAssertEqual(urls.first?.scheme, "sidestore")
         XCTAssertEqual(urls.dropFirst().first?.scheme, "altstore")

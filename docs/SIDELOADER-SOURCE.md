@@ -3,7 +3,7 @@
 Add this URL in AltStore Classic or SideStore:
 
 ```
-https://raw.githubusercontent.com/Ixznixh/BitChord-iOS/independent-base/source.json
+https://raw.githubusercontent.com/Ixznixh/BitChord-by-bubu/independent-base/source.json
 ```
 
 The source is free, shows developer name **bubu**, preserves the BitChord app name and bundle identifier, and hosts IPA downloads on the fork's public GitHub Releases. It is intentionally empty until a validated IPA is published. It does not install through AltStore PAL, which uses a different distribution and notarization flow.

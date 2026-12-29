@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   publish:
-    if: github.repository == 'Ixznixh/BitChord-iOS'
+    if: github.repository == 'Ixznixh/BitChord-by-bubu'
     runs-on: macos-26-intel
     timeout-minutes: 25
     env:

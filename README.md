@@ -12,7 +12,7 @@
 
 [![Version](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2FIxznixh%2FBitChord-iOS%2Findependent-base%2Fsource.json&query=%24.apps%5B0%5D.versions%5B0%5D.version&label=version&style=for-the-badge&labelColor=0d1117&color=e5404f)](#install)
 [![Build](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2FIxznixh%2FBitChord-iOS%2Findependent-base%2Fsource.json&query=%24.apps%5B0%5D.versions%5B0%5D.buildVersion&label=build&style=for-the-badge&labelColor=0d1117&color=238636)](#install)
-[![License](https://img.shields.io/github/license/Ixznixh/BitChord-iOS?style=for-the-badge&labelColor=0d1117)](LICENSE)
+[![License](https://img.shields.io/github/license/Ixznixh/BitChord-by-bubu?style=for-the-badge&labelColor=0d1117)](LICENSE)
 [![Platform](https://img.shields.io/badge/iOS-17%2B-0d1117?style=for-the-badge)](#requirements)
 
 <br/>
@@ -33,7 +33,7 @@
 It ships with its own verified SideStore / AltStore source, its own in-app update channel, zero upstream crash telemetry, and ongoing playback, lyrics, audio-routing, and resilience improvements tested on device and gated by CI.
 
 > [!NOTE]
-> **Active branch:** All development and releases live on [`independent-base`](https://github.com/Ixznixh/BitChord-iOS/tree/independent-base).
+> **Active branch:** All development and releases live on [`independent-base`](https://github.com/Ixznixh/BitChord-by-bubu/tree/independent-base).
 
 ---
 
@@ -44,14 +44,14 @@ It ships with its own verified SideStore / AltStore source, its own in-app updat
 Add the **BitChord by bubu** source URL:
 
 ```text
-https://raw.githubusercontent.com/Ixznixh/BitChord-iOS/independent-base/source.json
+https://raw.githubusercontent.com/Ixznixh/BitChord-by-bubu/independent-base/source.json
 ```
 
 ### Direct IPA
 
-Download the latest verified release IPA from [**Releases**](https://github.com/Ixznixh/BitChord-iOS/releases/latest) (currently **1.0.5, Build 44**).
+Download the latest verified release IPA from [**Releases**](https://github.com/Ixznixh/BitChord-by-bubu/releases/latest) (currently **1.0.5, Build 44**).
 
-- The in-app updater reads only [`updates/channel.json`](https://raw.githubusercontent.com/Ixznixh/BitChord-iOS/independent-base/updates/channel.json) — no upstream releases are offered.
+- The in-app updater reads only [`updates/channel.json`](https://raw.githubusercontent.com/Ixznixh/BitChord-by-bubu/independent-base/updates/channel.json) — no upstream releases are offered.
 - Keep the same signing identity and bundle identifiers for in-place updates so your library, cache, and settings carry over. Back up your data before upgrading.
 
 ### Requirements
@@ -111,7 +111,7 @@ Download the latest verified release IPA from [**Releases**](https://github.com/
 ### Open in Xcode
 
 ```sh
-git clone --branch independent-base https://github.com/Ixznixh/BitChord-iOS.git bitchord-ios
+git clone --branch independent-base https://github.com/Ixznixh/BitChord-by-bubu.git bitchord-ios
 cd bitchord-ios
 open BitChord.xcworkspace
 ```

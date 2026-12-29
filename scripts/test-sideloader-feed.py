@@ -66,7 +66,7 @@ class UpdatePublicationTests(unittest.TestCase):
         self.assertEqual(app["versions"][0]["localizedDescription"], notes)
         self.assertEqual(app["versions"][0]["sha256"], hashlib.sha256(b"test fixture").hexdigest())
         self.assertEqual(app["versions"][0]["downloadURL"],
-                         "https://github.com/Ixznixh/BitChord-iOS/releases/download/v1.0.4-build22/BitChord-1.0.4-22.ipa")
+                         "https://github.com/Ixznixh/BitChord-by-bubu/releases/download/v1.0.4-build22/BitChord-1.0.4-22.ipa")
 
     def test_next_build_is_first_and_republishing_does_not_duplicate_it(self):
         self.prepare("1.0.4", "22", "First build")

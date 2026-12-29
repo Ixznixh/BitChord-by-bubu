@@ -6,9 +6,9 @@ public struct AppUpdate: Decodable, Hashable, Sendable {
     public let buildVersion: String
     public let localizedDescription: String
 
-    public static let sourceURL = URL(string: "https://raw.githubusercontent.com/Ixznixh/BitChord-iOS/independent-base/updates/channel.json")!
+    public static let sourceURL = URL(string: "https://raw.githubusercontent.com/Ixznixh/BitChord-by-bubu/independent-base/updates/channel.json")!
     private static let bundleIdentifier = "com.music.bitchord"
-    public static let downloadURL = URL(string: "https://github.com/Ixznixh/BitChord-iOS/releases")!
+    public static let downloadURL = URL(string: "https://github.com/Ixznixh/BitChord-by-bubu/releases")!
 
     public static func available(
         in data: Data, currentVersion: String, currentBuild: String

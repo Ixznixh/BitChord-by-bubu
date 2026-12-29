@@ -9,7 +9,7 @@ import plistlib
 import re
 import subprocess
 
-REPO = "Ixznixh/BitChord-iOS"
+REPO = "Ixznixh/BitChord-by-bubu"
 BUNDLE = "com.music.bitchord"
 ICON = f"https://raw.githubusercontent.com/{REPO}/independent-base/.github/assets/icon.png"
 
