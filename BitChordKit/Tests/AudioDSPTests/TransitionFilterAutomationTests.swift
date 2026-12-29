@@ -123,4 +123,29 @@ final class TransitionFilterAutomationTests: XCTestCase {
         XCTAssertEqual(recorder.calls, ["in 20000.0 20.0", "out 20000.0 20.0"])
         NoTransitionFilters().open() // a no-op, and must not trap
     }
+
+    func testEchoSendProducesDelayedRepeatAndResetsCleanly() {
+        let filter = TransitionFilterProcessor()
+        filter.configure(sampleRate: sampleRate, channelCount: 2)
+        filter.setEcho(seconds: 0.25, wet: 0.5)
+        XCTAssertTrue(filter.isEchoing)
+        XCTAssertTrue(filter.isFiltering)
+
+        // Stereo impulse at frame 0 followed by silence; expect a repeat near 0.25 s (11,025 frames).
+        let frames = 22_050
+        var input = [Float](repeating: 0, count: frames * 2)
+        input[0] = 1
+        input[1] = 1
+        let output = DSPTestSignals.run(filter, input, sampleRate: sampleRate)
+        let delayFrame = Int((0.25 * sampleRate).rounded())
+        let repeatLeft = output[delayFrame * 2]
+        XCTAssertGreaterThan(repeatLeft, 0.2, "echo repeat should appear at 0.25 s")
+        XCTAssertTrue(output.allSatisfy(\.isFinite))
+
+        filter.flush()
+        filter.setEcho(seconds: 0, wet: 0)
+        XCTAssertFalse(filter.isEchoing)
+        filter.reset()
+        XCTAssertFalse(filter.isFiltering)
+    }
 }

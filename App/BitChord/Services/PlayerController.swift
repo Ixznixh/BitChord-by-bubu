@@ -146,6 +146,8 @@ final class PlayerController {
     /// The last cache read-ahead update this player asked for. Cache updates are chained through
     /// this so a stop's cancellation can never overtake the plan a queue set right after it.
     @ObservationIgnored private var readAheadJob: Task<Void, Never>?
+    /// Background whole-track caching task for the active song when Smart Track Buffering is on.
+    @ObservationIgnored private var currentTrackBufferTask: Task<Void, Never>?
     /// How long after a track starts the partial add-on copies behind it are dropped (Android's
     /// `FOREIGN_CACHE_PURGE_DELAY_MS`): long enough for a crossfade to be done with the outgoing
     /// track, and for a run of skips to come to rest.
@@ -997,6 +999,7 @@ final class PlayerController {
         // either re-plans it.
         return ["playing:\(engine.playWhenReady)", "unmetered:\(sources.isUnmetered())",
                 "wifiOnly:\(SmartCachePolicy.shared.wifiOnlySmartCache)",
+                "smartBuffer:\(SmartCachePolicy.shared.smartTrackBuffering)",
                 "direct:\(settings.directSourceStream)", Self.itemID(for: current)]
             + state.upcoming.prefix(AudioStreamCache.queueDepth).map(Self.itemID(for:))
     }
@@ -1017,6 +1020,30 @@ final class PlayerController {
         readAheadJob = Task {
             _ = await previous?.value
             await cache.prefetch(items)
+        }
+        scheduleCurrentTrackBuffer()
+    }
+
+    /// When opt-in Smart Track Buffering is enabled, waits past the cold-start window (preserving
+    /// Build 44's fast track opens) and then caches the entire playing track on disk — including
+    /// DASH segmented streams — so seeking and short network drops never stall playback.
+    private func scheduleCurrentTrackBuffer() {
+        currentTrackBufferTask?.cancel()
+        currentTrackBufferTask = nil
+        guard let cache = sources.cache,
+              let song = queue.state.currentSong,
+              let stream = currentStream,
+              engine.playWhenReady,
+              SmartCachePolicy.shared.smartTrackBuffering,
+              !SmartCachePolicy.shared.wifiOnlySmartCache || sources.isUnmetered(),
+              !PowerProfile.shared.shouldConserveBattery else { return }
+        let sources = self.sources
+        currentTrackBufferTask = Task(priority: .utility) {
+            // Leave the opening seconds free for AVPlayer's own startup buffer.
+            guard (try? await Task.sleep(for: .seconds(3))) != nil, !Task.isCancelled else { return }
+            guard let (key, source) = await sources.wholeTrackBufferTarget(for: song, stream: stream),
+                  !Task.isCancelled else { return }
+            await cache.cacheWholeTrack(key, source: source)
         }
     }
 
@@ -1039,6 +1066,7 @@ final class PlayerController {
         }
         currentStream = stream
         qualityUpgrades?.streamResolved(stream, for: song)
+        scheduleCurrentTrackBuffer()
     }
 
     /// The item's open played a copy whole off the disk, so no stream describes it. The one read
@@ -1048,6 +1076,8 @@ final class PlayerController {
         if heldStreams.removeValue(forKey: itemID) != nil { heldStreamOrder.removeAll { $0 == itemID } }
         guard let current = currentSong, sources.engineItemID(for: current) == itemID else { return }
         currentStream = nil
+        currentTrackBufferTask?.cancel()
+        currentTrackBufferTask = nil
     }
 
     /// The queued row whose engine item id is `itemID` — the current track first, then any row

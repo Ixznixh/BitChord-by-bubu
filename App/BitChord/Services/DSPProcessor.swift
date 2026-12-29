@@ -170,6 +170,10 @@ final class AudioDSPProcessor: PlaybackAudioProcessor, @unchecked Sendable {
         }
     }
 
+    func setTransitionEcho(seconds: TimeInterval, wet: Float) {
+        chain.transition.setEcho(seconds: Float(seconds), wet: wet)
+    }
+
     func reset() {
         chain.reset()
     }

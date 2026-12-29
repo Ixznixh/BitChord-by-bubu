@@ -226,15 +226,28 @@ struct HomeScreen: View {
                     Button {
                         withAnimation(.easeInOut(duration: 0.25)) { snowfall.toggle() }
                     } label: {
-                        Label(reduceMotion ? "Snow (Off)" : "Snow", systemImage: "snowflake")
-                            .font(.subheadline)
+                        HStack(spacing: 4) {
+                            Image(systemName: "snowflake")
+                            Text(reduceMotion ? "Snow (Off)" : "Snow")
+                        }
+                        .font(.subheadline)
                     }
                     .buttonStyle(.bordered)
-                    .tint(!reduceMotion && snowfall ? .cyan : .secondary)
+                    .tint(!reduceMotion && snowfall ? .cyan : .red)
                     .disabled(reduceMotion)
                     .accessibilityAddTraits(!reduceMotion && snowfall ? .isSelected : [])
                     .accessibilityValue(reduceMotion ? "Unavailable with Reduce Motion" : "")
                     .accessibilityIdentifier("home.holidaySnow")
+
+                    Button {
+                        model.router.pendingSearch = AppRouter.PendingSearch(query: "Christmas hits", play: false)
+                    } label: {
+                        Label("Christmas", systemImage: "music.note.list")
+                            .font(.subheadline)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.red)
+                    .accessibilityIdentifier("home.holidayChristmas")
                 }
             }
             .padding(.horizontal, BrowseMetrics.gutter)

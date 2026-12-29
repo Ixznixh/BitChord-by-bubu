@@ -170,9 +170,8 @@ final class AutomixTransitionPlanner: TransitionPlanning {
                 vocalOverlap: plan.vocalOverlap
             ))
         }
-        // `echoSeconds` and `inStartFraction` are carried on TransitionSpec so the engine contract
-        // stays lossless; `usesV112MixPlanner` remains false until Playback applies echo-send DSP
-        // and delayed incoming start automation.
+        // `echoSeconds` and `inStartFraction` are carried on TransitionSpec and executed by
+        // CrossfadeController + TransitionFilterProcessor when `usesV112MixPlanner` is enabled.
         return TransitionSpec(
             startTime: plan.transitionStart,
             overlap: plan.fadeSeconds,

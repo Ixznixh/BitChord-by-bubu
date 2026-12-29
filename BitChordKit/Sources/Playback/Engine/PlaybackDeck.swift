@@ -179,6 +179,8 @@ final class PlaybackDeck: TransitionDeck {
     /// transport takes over (`startPlayer()`, `pause()`, `seek(to:)`, `detachAll()`, or `retire()`).
     private var startedAtHostTime = false
     private var filter = TransitionFilterCutoffs.open
+    private var echoSeconds: TimeInterval = 0
+    private var echoWet: Float = 0
     /// The current entry has stalled since it started (or was last sought): it then waits for
     /// ``resumeBuffer`` rather than ``startBuffer`` before it is started again.
     private var rebuffering = false
@@ -529,6 +531,7 @@ final class PlaybackDeck: TransitionDeck {
         volume = 1
         self.rate = rate
         setTransitionFilter(.open)
+        setTransitionEcho(seconds: 0, wet: 0)
     }
 
     // MARK: - Transport
@@ -786,6 +789,15 @@ final class PlaybackDeck: TransitionDeck {
         guard cutoffs != filter else { return }
         filter = cutoffs
         binding.processor?.setTransitionFilter(cutoffs)
+    }
+
+    func setTransitionEcho(seconds: TimeInterval, wet: Float) {
+        let clampedSeconds = max(seconds, 0)
+        let clampedWet = max(wet, 0)
+        guard clampedSeconds != echoSeconds || clampedWet != echoWet else { return }
+        echoSeconds = clampedSeconds
+        echoWet = clampedWet
+        binding.processor?.setTransitionEcho(seconds: clampedSeconds, wet: clampedWet)
     }
 
     var transitionFilter: TransitionFilterCutoffs { filter }

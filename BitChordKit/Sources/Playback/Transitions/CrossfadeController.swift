@@ -18,6 +18,11 @@ protocol TransitionDeck: AnyObject {
     /// Nothing loaded, or it failed (`STATE_IDLE`).
     var isIdle: Bool { get }
     func setTransitionFilter(_ cutoffs: TransitionFilterCutoffs)
+    func setTransitionEcho(seconds: TimeInterval, wet: Float)
+}
+
+extension TransitionDeck {
+    func setTransitionEcho(seconds: TimeInterval, wet: Float) {}
 }
 
 /// What the controller needs of the engine that owns it.
@@ -488,9 +493,17 @@ final class CrossfadeController {
         let progress = min(max(elapsed / span, 0), 1)
         if !latencyMeasured, elapsed > 0 { measureStartLatency(contentElapsed: elapsed) }
 
-        into.volume = spec.incomingGain.gain(at: progress)
+        into.volume = progress < spec.inStartFraction ? 0 : spec.incomingGain.gain(at: progress)
         out.volume = spec.outgoingGain.gain(at: progress)
         rideFilters(progress)
+        if spec.echoSeconds > 0 {
+            let wet = Float(sin(progress * .pi) * 0.50)
+            out.setTransitionEcho(seconds: spec.echoSeconds, wet: wet)
+            into.setTransitionEcho(seconds: 0, wet: 0)
+        } else {
+            out.setTransitionEcho(seconds: 0, wet: 0)
+            into.setTransitionEcho(seconds: 0, wet: 0)
+        }
 
         let switchedOff = smart ? !host.automixActive : host.crossfadeSeconds <= 0
         if progress >= 1 || out.hasEnded || out.isIdle || switchedOff {
@@ -580,6 +593,8 @@ final class CrossfadeController {
         // mid-handover with the incoming track's low end lifted out.
         incoming?.setTransitionFilter(.open)
         outgoing?.setTransitionFilter(.open)
+        incoming?.setTransitionEcho(seconds: 0, wet: 0)
+        outgoing?.setTransitionEcho(seconds: 0, wet: 0)
         incoming?.volume = 1
         bailFromGain = outgoing?.volume ?? 0
         bailStartedAt = host.now
@@ -591,6 +606,8 @@ final class CrossfadeController {
         host.mixInProgressChanged(false)
         incoming?.setTransitionFilter(.open)
         outgoing?.setTransitionFilter(.open)
+        incoming?.setTransitionEcho(seconds: 0, wet: 0)
+        outgoing?.setTransitionEcho(seconds: 0, wet: 0)
         if handedOff {
             if let incoming {
                 incoming.volume = 1

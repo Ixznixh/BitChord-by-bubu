@@ -13,6 +13,9 @@ struct BitChordWidgetBundle: WidgetBundle {
         NowPlayingPillWidget()
         NowPlayingLargeWidget()
         NowPlayingLockScreenWidget()
+        #if canImport(ActivityKit) && os(iOS)
+        NowPlayingLiveActivity()
+        #endif
     }
 }
 

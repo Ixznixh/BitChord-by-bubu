@@ -26,6 +26,12 @@ public final class TransitionFilterProcessor: FloatAudioProcessor, @unchecked Se
     /// Nothing musical wants the low end lifted above this, and a typo shouldn't be able to.
     public static let maxHighPassHz: Float = 2_000
 
+    /// Longest beat-synced echo delay time supported on a transition deck.
+    public static let maxEchoSeconds: Float = 1.0
+
+    /// Echo feedback gain (keeps repeats warm and bounded below self-oscillation).
+    public static let echoFeedback: Float = 0.48
+
     private struct RenderState {
         var sampleRate: Float = 0
         var channelCount = 0
@@ -35,8 +41,16 @@ public final class TransitionFilterProcessor: FloatAudioProcessor, @unchecked Se
         var lowState: UnsafeMutablePointer<Float>?
         var highState: UnsafeMutablePointer<Float>?
         var stateCount = 0
+        /// Preallocated per-channel circular delay buffer for beat-synced echo-out transitions.
+        var echoBuffer: UnsafeMutablePointer<Float>?
+        var echoCapacity = 0
+        var echoBufferCount = 0
+        var echoWriteIndex = 0
+        var currentEchoSeconds: Float = 0
+        var currentEchoWet: Float = 0
         /// What was last published to `current`, so the audio thread only writes on change.
         var publishedCurrent: Int64 = 0
+        var publishedEchoWet: Int64 = 0
     }
 
     /// Target cutoffs, low-pass and high-pass, packed into one word.
@@ -44,6 +58,12 @@ public final class TransitionFilterProcessor: FloatAudioProcessor, @unchecked Se
 
     /// The audio thread's current cutoffs, for `isFiltering` to see the tail of a glide.
     private let current = AtomicWord(FloatPair.pack(TransitionFilterProcessor.openHz, TransitionFilterProcessor.offHz))
+
+    /// Target echo `(seconds, wetSend)` packed into one word.
+    private let echoTarget = AtomicWord(FloatPair.pack(0, 0))
+
+    /// Audio thread's current smoothed echo wet level (for `isFiltering` / `isEchoing`).
+    private let echoCurrent = AtomicWord(FloatPair.pack(0, 0))
 
     private let render: UnsafeMutablePointer<RenderState>
     private let coefficients: UnsafeMutablePointer<Float>
@@ -75,6 +95,7 @@ public final class TransitionFilterProcessor: FloatAudioProcessor, @unchecked Se
     deinit {
         render.pointee.lowState?.deallocate()
         render.pointee.highState?.deallocate()
+        render.pointee.echoBuffer?.deallocate()
         render.deallocate()
         coefficients.deallocate()
     }
@@ -98,18 +119,39 @@ public final class TransitionFilterProcessor: FloatAudioProcessor, @unchecked Se
         setCutoffs(lowPassHz: Self.openHz, highPassHz: Self.offHz)
     }
 
+    /// Configures beat-synced echo-out send (`seconds` in `0...maxEchoSeconds`, `wet` in `0...0.85`).
+    public func setEcho(seconds: Float, wet: Float) {
+        let clampedSeconds = seconds.isFinite ? min(max(seconds, 0), Self.maxEchoSeconds) : 0
+        let clampedWet = wet.isFinite ? min(max(wet, 0), 0.85) : 0
+        echoTarget.store(FloatPair.pack(clampedSeconds, clampedWet))
+    }
+
+    /// Current target echo parameters.
+    public var targetEcho: (seconds: Float, wet: Float) {
+        let (seconds, wet) = FloatPair.unpack(echoTarget.load())
+        return (seconds, wet)
+    }
+
+    /// Whether the echo send is active or decaying.
+    public var isEchoing: Bool {
+        let (_, targetWet) = FloatPair.unpack(echoTarget.load())
+        let (_, currentWet) = FloatPair.unpack(echoCurrent.load())
+        return targetWet > Self.settledEchoWet || currentWet > Self.settledEchoWet
+    }
+
     /// The cutoffs the filter is aiming at.
     public var targetCutoffs: (lowPassHz: Float, highPassHz: Float) {
         let (low, high) = FloatPair.unpack(target.load())
         return (low, high)
     }
 
-    /// Whether either filter is aimed somewhere audible, or still gliding back from one.
+    /// Whether either filter or the echo send is active or gliding back to bypassed.
     public var isFiltering: Bool {
         let (targetLow, targetHigh) = FloatPair.unpack(target.load())
         let (currentLow, currentHigh) = FloatPair.unpack(current.load())
         return targetLow < Self.openHz || targetHigh > Self.offHz ||
-            currentLow < Self.openHz - Self.settledHz || currentHigh > Self.offHz + Self.settledHz
+            currentLow < Self.openHz - Self.settledHz || currentHigh > Self.offHz + Self.settledHz ||
+            isEchoing
     }
 
     // ---- Audio side --------------------------------------------------------
@@ -128,6 +170,20 @@ public final class TransitionFilterProcessor: FloatAudioProcessor, @unchecked Se
         }
         rs.pointee.lowState?.initialize(repeating: 0, count: required)
         rs.pointee.highState?.initialize(repeating: 0, count: required)
+        let capacity = sampleRate > 0 && rs.pointee.channelCount > 0
+            ? Int((sampleRate * Double(Self.maxEchoSeconds)).rounded(.up)) + 16
+            : 0
+        let echoCount = capacity * rs.pointee.channelCount
+        if rs.pointee.echoBufferCount != echoCount {
+            rs.pointee.echoBuffer?.deallocate()
+            rs.pointee.echoBuffer = echoCount > 0 ? .allocate(capacity: echoCount) : nil
+            rs.pointee.echoCapacity = capacity
+            rs.pointee.echoBufferCount = echoCount
+        }
+        rs.pointee.echoBuffer?.initialize(repeating: 0, count: echoCount)
+        rs.pointee.echoWriteIndex = 0
+        rs.pointee.currentEchoSeconds = 0
+        rs.pointee.currentEchoWet = 0
         snapToTarget()
     }
 
@@ -141,70 +197,110 @@ public final class TransitionFilterProcessor: FloatAudioProcessor, @unchecked Se
               let lowState = rs.pointee.lowState, let highState = rs.pointee.highState else { return }
 
         let (targetLow, targetHigh) = FloatPair.unpack(target.load())
-        let parked = targetLow >= Self.openHz && targetHigh <= Self.offHz &&
+        let (targetEchoSeconds, targetEchoWet) = FloatPair.unpack(echoTarget.load())
+        let filterParked = targetLow >= Self.openHz && targetHigh <= Self.offHz &&
             rs.pointee.currentLowPassHz >= Self.openHz - Self.settledHz &&
             rs.pointee.currentHighPassHz <= Self.offHz + Self.settledHz
-        if parked { return }
+        let echoParked = targetEchoWet <= Self.settledEchoWet && rs.pointee.currentEchoWet <= Self.settledEchoWet
+        if filterParked && echoParked { return }
 
         let stride = channels.stride
         let stages = Self.stages
-        var remaining = frameCount
-        var frameOffset = 0
-        while remaining > 0 {
-            let subBlock = min(remaining, Self.glideFrames)
-            rs.pointee.currentLowPassHz = Self.glide(rs.pointee.currentLowPassHz, targetLow)
-            rs.pointee.currentHighPassHz = Self.glide(rs.pointee.currentHighPassHz, targetHigh)
-            let lowOn = rs.pointee.currentLowPassHz < Self.openHz - Self.settledHz
-            let highOn = rs.pointee.currentHighPassHz > Self.offHz + Self.settledHz
-            if lowOn { updateLowCoefficients() }
-            if highOn { updateHighCoefficients() }
+        if !filterParked {
+            var remaining = frameCount
+            var frameOffset = 0
+            while remaining > 0 {
+                let subBlock = min(remaining, Self.glideFrames)
+                rs.pointee.currentLowPassHz = Self.glide(rs.pointee.currentLowPassHz, targetLow)
+                rs.pointee.currentHighPassHz = Self.glide(rs.pointee.currentHighPassHz, targetHigh)
+                let lowOn = rs.pointee.currentLowPassHz < Self.openHz - Self.settledHz
+                let highOn = rs.pointee.currentHighPassHz > Self.offHz + Self.settledHz
+                if lowOn { updateLowCoefficients() }
+                if highOn { updateHighCoefficients() }
 
-            var channel = 0
-            while channel < channelCount {
-                let base = channels.base(of: channel)
-                let low = lowState + channel * stages * 2
-                let high = highState + channel * stages * 2
-                var frame = 0
-                while frame < subBlock {
-                    let index = (frameOffset + frame) * stride
-                    var sample = base[index]
-                    if lowOn {
-                        var stage = 0
-                        while stage < stages {
-                            let integrators = low + stage * 2
-                            let ic1 = integrators[0]
-                            let ic2 = integrators[1]
-                            let v3 = sample - ic2
-                            let v1 = lowA1[stage] * ic1 + lowA2[stage] * v3
-                            let v2 = ic2 + lowA2[stage] * ic1 + lowA3[stage] * v3
-                            integrators[0] = 2 * v1 - ic1
-                            integrators[1] = 2 * v2 - ic2
-                            sample = v2
-                            stage += 1
+                var channel = 0
+                while channel < channelCount {
+                    let base = channels.base(of: channel)
+                    let low = lowState + channel * stages * 2
+                    let high = highState + channel * stages * 2
+                    var frame = 0
+                    while frame < subBlock {
+                        let index = (frameOffset + frame) * stride
+                        var sample = base[index]
+                        if lowOn {
+                            var stage = 0
+                            while stage < stages {
+                                let integrators = low + stage * 2
+                                let ic1 = integrators[0]
+                                let ic2 = integrators[1]
+                                let v3 = sample - ic2
+                                let v1 = lowA1[stage] * ic1 + lowA2[stage] * v3
+                                let v2 = ic2 + lowA2[stage] * ic1 + lowA3[stage] * v3
+                                integrators[0] = 2 * v1 - ic1
+                                integrators[1] = 2 * v2 - ic2
+                                sample = v2
+                                stage += 1
+                            }
                         }
-                    }
-                    if highOn {
-                        var stage = 0
-                        while stage < stages {
-                            let integrators = high + stage * 2
-                            let ic1 = integrators[0]
-                            let ic2 = integrators[1]
-                            let v3 = sample - ic2
-                            let v1 = highA1[stage] * ic1 + highA2[stage] * v3
-                            let v2 = ic2 + highA2[stage] * ic1 + highA3[stage] * v3
-                            integrators[0] = 2 * v1 - ic1
-                            integrators[1] = 2 * v2 - ic2
-                            sample -= highK[stage] * v1 + v2
-                            stage += 1
+                        if highOn {
+                            var stage = 0
+                            while stage < stages {
+                                let integrators = high + stage * 2
+                                let ic1 = integrators[0]
+                                let ic2 = integrators[1]
+                                let v3 = sample - ic2
+                                let v1 = highA1[stage] * ic1 + highA2[stage] * v3
+                                let v2 = ic2 + highA2[stage] * ic1 + highA3[stage] * v3
+                                integrators[0] = 2 * v1 - ic1
+                                integrators[1] = 2 * v2 - ic2
+                                sample -= highK[stage] * v1 + v2
+                                stage += 1
+                            }
                         }
+                        base[index] = sample
+                        frame += 1
                     }
-                    base[index] = sample
-                    frame += 1
+                    channel += 1
                 }
-                channel += 1
+                frameOffset += subBlock
+                remaining -= subBlock
             }
-            frameOffset += subBlock
-            remaining -= subBlock
+        }
+        if !echoParked, let echoBuf = rs.pointee.echoBuffer, rs.pointee.echoCapacity > 1 {
+            if targetEchoSeconds > 0 { rs.pointee.currentEchoSeconds = targetEchoSeconds }
+            let capacity = rs.pointee.echoCapacity
+            let delaySamples = min(max(Int((rs.pointee.currentEchoSeconds * rs.pointee.sampleRate).rounded()), 1), capacity - 1)
+            var writeIndex = rs.pointee.echoWriteIndex
+            var wet = rs.pointee.currentEchoWet
+            var frame = 0
+            while frame < frameCount {
+                wet += (targetEchoWet - wet) * Self.echoGlideRate
+                let readIndex = (writeIndex + capacity - delaySamples) % capacity
+                var channel = 0
+                while channel < channelCount {
+                    let base = channels.base(of: channel)
+                    let idx = frame * stride
+                    let dry = base[idx]
+                    let ring = echoBuf + channel * capacity
+                    let delayed = ring[readIndex]
+                    let fb = dry + delayed * Self.echoFeedback
+                    ring[writeIndex] = fb.isFinite ? fb : 0
+                    let out = dry + wet * delayed
+                    base[idx] = out.isFinite ? out : dry
+                    channel += 1
+                }
+                writeIndex += 1
+                if writeIndex >= capacity { writeIndex = 0 }
+                frame += 1
+            }
+            rs.pointee.echoWriteIndex = writeIndex
+            rs.pointee.currentEchoWet = wet
+        } else if echoParked && rs.pointee.currentEchoWet != 0 {
+            rs.pointee.currentEchoWet = 0
+            if let echoBuf = rs.pointee.echoBuffer, rs.pointee.echoBufferCount > 0 {
+                echoBuf.update(repeating: 0, count: rs.pointee.echoBufferCount)
+            }
+            rs.pointee.echoWriteIndex = 0
         }
         publishCurrent()
     }
@@ -213,17 +309,30 @@ public final class TransitionFilterProcessor: FloatAudioProcessor, @unchecked Se
         let rs = render
         rs.pointee.lowState?.update(repeating: 0, count: rs.pointee.stateCount)
         rs.pointee.highState?.update(repeating: 0, count: rs.pointee.stateCount)
+        if rs.pointee.echoBufferCount > 0 {
+            rs.pointee.echoBuffer?.update(repeating: 0, count: rs.pointee.echoBufferCount)
+        }
+        rs.pointee.echoWriteIndex = 0
+        rs.pointee.currentEchoWet = 0
         snapToTarget()
     }
 
     public func reset() {
         target.store(FloatPair.pack(Self.openHz, Self.offHz))
+        echoTarget.store(FloatPair.pack(0, 0))
         let rs = render
         rs.pointee.lowState?.deallocate()
         rs.pointee.highState?.deallocate()
+        rs.pointee.echoBuffer?.deallocate()
         rs.pointee.lowState = nil
         rs.pointee.highState = nil
+        rs.pointee.echoBuffer = nil
         rs.pointee.stateCount = 0
+        rs.pointee.echoCapacity = 0
+        rs.pointee.echoBufferCount = 0
+        rs.pointee.echoWriteIndex = 0
+        rs.pointee.currentEchoSeconds = 0
+        rs.pointee.currentEchoWet = 0
         rs.pointee.channelCount = 0
         rs.pointee.sampleRate = 0
         snapToTarget()
@@ -243,6 +352,11 @@ public final class TransitionFilterProcessor: FloatAudioProcessor, @unchecked Se
         if packed != render.pointee.publishedCurrent {
             current.store(packed)
             render.pointee.publishedCurrent = packed
+        }
+        let echoPacked = FloatPair.pack(render.pointee.currentEchoSeconds, render.pointee.currentEchoWet)
+        if echoPacked != render.pointee.publishedEchoWet {
+            echoCurrent.store(echoPacked)
+            render.pointee.publishedEchoWet = echoPacked
         }
     }
 
@@ -309,6 +423,12 @@ public final class TransitionFilterProcessor: FloatAudioProcessor, @unchecked Se
 
     /// How close to a parked value counts as parked, so a glide terminates.
     static let settledHz: Float = 1
+
+    /// Echo wet threshold below which the delay line is considered settled/bypassed.
+    static let settledEchoWet: Float = 0.0005
+
+    /// Per-frame smoothing rate for echo wet level (~11 ms at 44.1 kHz).
+    static let echoGlideRate: Float = 0.002
 
     /// Keeps `tan` away from its pole at Nyquist.
     static let maxCutoffFraction: Float = 0.45

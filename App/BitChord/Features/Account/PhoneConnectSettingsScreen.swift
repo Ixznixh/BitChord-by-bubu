@@ -42,6 +42,13 @@ struct PhoneConnectSettingsScreen: View {
                     }
                 }
             }
+            Section {
+                Link(destination: URL(string: "https://github.com/TeamBitChord/BitChord-PC/releases")!) {
+                    Label("Download BitChord for PC", systemImage: "arrow.down.circle")
+                }
+            } footer: {
+                Text("Requires BitChord for PC on the same local network.")
+            }
         }
         .navigationTitle("BitChord Connect")
         .navigationBarTitleDisplayMode(.inline)

@@ -15,6 +15,7 @@ final class FakeDeck: TransitionDeck {
     var isIdle = false
     var rate: Float = 1
     var filters: [TransitionFilterCutoffs] = []
+    var echoes: [(seconds: TimeInterval, wet: Float)] = []
     var retiredCount = 0
     var loadedItemID: String?
     var loadedCue: TimeInterval?
@@ -29,6 +30,10 @@ final class FakeDeck: TransitionDeck {
 
     func setTransitionFilter(_ cutoffs: TransitionFilterCutoffs) {
         filters.append(cutoffs)
+    }
+
+    func setTransitionEcho(seconds: TimeInterval, wet: Float) {
+        echoes.append((seconds, wet))
     }
 }
 

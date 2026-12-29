@@ -20,6 +20,7 @@ struct LandscapePlayer: View {
     @Environment(AppModel.self) private var app
     @Environment(AppSettings.self) private var settings
     @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// True while the player's drag is alive. SwiftUI resets it even when the system cancels the
     /// drag and `onEnded` never runs.
     @GestureState private var dragging = false
@@ -32,12 +33,24 @@ struct LandscapePlayer: View {
         let compact = size.height < NowPlayingLayout.landscapeCompactHeight
         let gutter: CGFloat = compact ? 20 : NowPlayingLayout.gutter
         ZStack(alignment: .top) {
-            PlayerArtworkBlurBackdrop(
-                url: PlayerArtworkLoader.url(for: song),
-                palettes: app.palettes,
-                liveImage: model.liveBlurCGImage
-            )
-                .dockFade()
+            Group {
+                if settings.legacyMeshGradient {
+                    PlayerLegacyMeshBackdrop(
+                        palette: model.legacyPalette.palette,
+                        trackKey: song.videoId,
+                        reduceMotion: reduceMotion || settings.reduceAnimation,
+                        fadeDuration: model.legacyPalette.transitionDuration
+                    )
+                } else {
+                    PlayerArtworkBlurBackdrop(
+                        url: PlayerArtworkLoader.url(for: song),
+                        palettes: app.palettes,
+                        liveImage: model.liveBlurCGImage
+                    )
+                }
+            }
+            .ignoresSafeArea()
+            .dockFade()
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
                     GeometryReader { geo in

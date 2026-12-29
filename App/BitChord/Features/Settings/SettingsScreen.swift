@@ -416,6 +416,10 @@ struct SettingsScreen: View {
             SettingsToggleRow(symbol: "wifi.circle", title: "Wi-Fi-only smart caching",
                               subtitle: PowerProfile.shared.shouldConserveBattery ? "Paused while conserving battery" : "Caches liked and recent tracks on Wi-Fi",
                               isOn: $smartCache.wifiOnlySmartCache)
+        case .smartTrackBuffering:
+            SettingsToggleRow(symbol: "arrow.down.circle", title: "Smart track buffering",
+                              subtitle: PowerProfile.shared.shouldConserveBattery ? "Paused while conserving battery" : "Keeps the whole playing song cached (including DASH) to prevent seek and drop interruptions",
+                              isOn: $smartCache.smartTrackBuffering)
         case .clearSongCache:
             SettingsRow(symbol: "trash", title: L10n.clearSongCache, subtitle: L10n.clearSongCacheSubtitle) {
                 confirmClearSongCache = true

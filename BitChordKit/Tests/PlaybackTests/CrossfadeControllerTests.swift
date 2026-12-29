@@ -270,6 +270,42 @@ final class CrossfadeCurveTests: XCTestCase {
         XCTAssertEqual(controller.phase, .idle)
         XCTAssertEqual(host.deckB.volume, 1)
     }
+
+    func testEchoOutHoldsIncomingGainAndSendsEchoOnOutgoing() {
+        let host = FakeCrossfadeHost.playing()
+        host.automixActive = true
+        host.crossfadeSeconds = 0
+        host.planner = StubPlanner(spec: TransitionSpec(
+            startTime: 22,
+            overlap: 8,
+            outgoingGain: .linearFall,
+            incomingGain: .linearRise,
+            echoSeconds: 0.5,
+            inStartFraction: 0.4
+        ))
+        let controller = CrossfadeController(host: host)
+        host.deckA.position = 18
+        controller.tick()
+        host.deckB.isReadyToPlay = true
+        host.deckA.position = 22
+        controller.tick()
+        XCTAssertEqual(controller.phase, .fading)
+
+        host.deckB.position = 2 // progress = 0.25 (< inStartFraction 0.4)
+        controller.tick()
+        XCTAssertEqual(host.deckB.volume, 0, accuracy: 0.0001, "incoming stays silent before inStartFraction")
+        XCTAssertEqual(host.deckA.echoes.last?.seconds ?? 0, 0.5, accuracy: 0.001)
+        XCTAssertGreaterThan(host.deckA.echoes.last?.wet ?? 0, 0.1)
+
+        host.deckB.position = 4.8 // progress = 0.6 (>= inStartFraction 0.4)
+        controller.tick()
+        XCTAssertGreaterThan(host.deckB.volume, 0.5, "incoming enters once progress passes inStartFraction")
+
+        host.deckB.position = 8
+        controller.tick()
+        XCTAssertEqual(controller.phase, .idle)
+        XCTAssertEqual(host.deckA.echoes.last?.wet ?? -1, 0, accuracy: 0.0001, "echo resets when transition finishes")
+    }
 }
 
 @MainActor

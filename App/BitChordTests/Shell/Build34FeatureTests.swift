@@ -111,6 +111,14 @@ final class Build34FeatureTests: XCTestCase {
         XCTAssertEqual(SmartCachePolicy.formatBytes(0), "0 KB")
         XCTAssertEqual(SmartCachePolicy.formatBytes(1_572_864), "1.5 MB")
         XCTAssertEqual(SmartCachePolicy.formatBytes(1_610_612_736), "1.50 GB")
+
+        let suiteName = "SmartCachePolicyTest.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let policy = SmartCachePolicy(defaults: defaults)
+        XCTAssertFalse(policy.smartTrackBuffering, "Smart track buffering defaults off to match v1.12")
+        policy.smartTrackBuffering = true
+        XCTAssertTrue(SmartCachePolicy(defaults: defaults).smartTrackBuffering)
     }
 
     func testReplayStreaksInsightsAndLanguageSplit() {

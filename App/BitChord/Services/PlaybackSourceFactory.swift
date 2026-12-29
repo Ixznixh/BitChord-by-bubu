@@ -867,6 +867,26 @@ final class PlaybackSourceFactory {
     ///   read-ahead off in Direct mode).
     ///
     /// A row whose copy above YouTube broke (``fallBackToYouTube(_:)``) only has YouTube's URL warmed.
+    /// Returns the active cache key and range data source for caching the entire playing track
+    /// under Smart Track Buffering (supporting both HTTP and DASH segmented streams), or nil for
+    /// local/saved/network/playlist items or when no resolved stream is available yet.
+    func wholeTrackBufferTarget(for song: Song, stream: ResolvedStream?) async -> (AudioCacheKey, any AudioRangeDataSource)? {
+        guard let stream,
+              cache != nil,
+              SourceRegistry.parseTrackKey(song.videoId) == nil,
+              Self.localFileURL(of: song) == nil,
+              networkSource(song) == nil,
+              savedFile(song) == nil,
+              !isPinnedToOriginal(song.videoId) else { return nil }
+        let key = playingKeys.key(for: song.videoId)
+        if SegmentedAudioSource.handles(stream) {
+            guard let source = await segmented?.source(for: stream, listening: { false }) else { return nil }
+            return (key, source)
+        }
+        if SourcePlaylistLoader.handles(stream.url) { return nil }
+        return (key, HTTPAudioSource(stream: stream, session: session, onRefused: onRefused))
+    }
+
     func prefetchItems(for songs: [Song]) -> [AudioCachePrefetchItem] {
         guard cache != nil else { return [] }
         let request = request()

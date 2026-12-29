@@ -7,6 +7,7 @@ import Observation
 final class SmartCachePolicy {
     static let shared = SmartCachePolicy()
     private static let wifiOnlyKey = "smart_cache_wifi_only_v1"
+    private static let smartTrackBufferingKey = "smart_track_buffering_v1"
 
     private let defaults: UserDefaults
 
@@ -14,9 +15,17 @@ final class SmartCachePolicy {
         didSet { defaults.set(wifiOnlySmartCache, forKey: Self.wifiOnlyKey) }
     }
 
+    /// Opt-in whole-track caching for the currently playing song (Android v1.12 "Smart track
+    /// buffering", off by default). Stores the entire active stream (including DASH) so seeking
+    /// and brief network drops never interrupt playback.
+    var smartTrackBuffering: Bool {
+        didSet { defaults.set(smartTrackBuffering, forKey: Self.smartTrackBufferingKey) }
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.wifiOnlySmartCache = defaults.object(forKey: Self.wifiOnlyKey) as? Bool ?? false
+        self.smartTrackBuffering = defaults.object(forKey: Self.smartTrackBufferingKey) as? Bool ?? false
     }
 
     /// Pure decision rule for background speculative caching (never blocks active playback).

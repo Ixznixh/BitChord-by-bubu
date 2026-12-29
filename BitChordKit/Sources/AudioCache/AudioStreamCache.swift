@@ -328,6 +328,18 @@ public final class AudioStreamCache: Sendable {
         await readAhead.cancel()
     }
 
+    /// Caches every missing range of the currently playing track onto disk (used by the opt-in
+    /// Smart Track Buffering setting), reusing the store's coalescing so active playback reads are
+    /// never duplicated. Failures are logged and swallowed so background caching never disrupts play.
+    public func cacheWholeTrack(_ key: AudioCacheKey, source: any AudioRangeDataSource) async {
+        guard !Task.isCancelled else { return }
+        do {
+            _ = try await readAhead.cacheWholeOnce(key, source: source, onlyWhileTarget: false)
+        } catch {
+            TrackLog.d(AudioCacheStore.category, "smart track buffer stopped for \(key): \(error)", about: key.trackID)
+        }
+    }
+
     /// Pulls exactly `range` of `key` onto disk (for example the opening of a rendition about to
     /// be swapped in, so the player's first read after the swap isn't a round trip in silence):
     /// the request asks for that range and the fetch stops at its end, rather than lingering on
