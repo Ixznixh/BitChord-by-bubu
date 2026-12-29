@@ -47,13 +47,15 @@ final class LiveActivityCoordinator {
            abs(last.positionSeconds - nextState.positionSeconds) < 15 {
             return
         }
-        lastState = nextState
         let content = ActivityContent(state: nextState, staleDate: Date().addingTimeInterval(300))
         if let current = Activity<NowPlayingActivityAttributes>.activities.first {
+            lastState = nextState
             Task { await current.update(content) }
         } else {
             let attributes = NowPlayingActivityAttributes()
-            _ = try? Activity<NowPlayingActivityAttributes>.request(attributes: attributes, content: content, pushType: nil)
+            if (try? Activity<NowPlayingActivityAttributes>.request(attributes: attributes, content: content, pushType: nil)) != nil {
+                lastState = nextState
+            }
         }
     }
 

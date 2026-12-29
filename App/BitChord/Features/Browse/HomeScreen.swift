@@ -240,6 +240,8 @@ struct HomeScreen: View {
                     .accessibilityIdentifier("home.holidaySnow")
 
                     Button {
+                        model.router.select(.search)
+                        model.router.paths[.search] = []
                         model.router.pendingSearch = AppRouter.PendingSearch(query: "Christmas hits", play: false)
                     } label: {
                         Label("Christmas", systemImage: "music.note.list")
