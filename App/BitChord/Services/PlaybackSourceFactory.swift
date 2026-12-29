@@ -878,7 +878,7 @@ final class PlaybackSourceFactory {
               networkSource(song) == nil,
               savedFile(song) == nil,
               !isPinnedToOriginal(song.videoId) else { return nil }
-        let key = playingKeys.key(for: song.videoId)
+        guard let key = playingKeys.key(for: song.videoId).map({ AudioCacheKey(rawValue: $0) }) else { return nil }
         if SegmentedAudioSource.handles(stream) {
             guard let source = await segmented?.source(for: stream, listening: { false }) else { return nil }
             return (key, source)
