@@ -130,7 +130,7 @@ final class DeckEntry {
 /// What a deck tells the engine.
 enum DeckEvent {
     /// The queue player moved on to the queued entry by itself (gapless advance).
-    case advanced(from: DeckEntry, to: DeckEntry)
+    case advanced(from: DeckEntry, to: DeckEntry, previousEnd: TimeInterval)
     /// The current entry played to its end and the deck stopped there (nothing queued, or
     /// automatic advance switched off).
     case endedWithoutAdvancing(DeckEntry)
@@ -169,10 +169,12 @@ final class PlaybackDeck: TransitionDeck {
     /// track" is armed, so the next track is never heard.
     var advancesAutomatically = true { didSet { updateActionAtItemEnd() } }
     private var pendingSeek: TimeInterval?
+    private var seekGeneration = 0
     /// Preroll state for a deck armed to start a crossfade: requested, running, done.
     private var wantsPreroll = false
     private var prerolling = false
     private var prerolled = false
+    private var prerollGeneration = 0
     /// Item currently being prerolled by ``startIfBuffered()`` before `playImmediately(atRate:)`.
     private var startPrerollEntry: ObjectIdentifier?
     /// True after ``start(inStepWith:at:margin:)`` schedules a host-time start until normal
@@ -271,16 +273,18 @@ final class PlaybackDeck: TransitionDeck {
         hasEnded = false
         failure = nil
         pendingSeek = nil
+        seekGeneration += 1
+        let seekGen = seekGeneration
         forgetBuffering()
         watch(entry)
         if time > 0 {
             pendingSeek = time
-            entry.playerItem.seek(to: CMTime(seconds: time, preferredTimescale: 1_000), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-                DispatchQueue.main.async { MainActor.assumeIsolated { self?.seekFinished(entry) } }
+            entry.playerItem.seek(to: CMTime(seconds: time, preferredTimescale: 1_000), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.seekFinished(entry, token: seekGen, target: time, finished: finished) } }
             }
         }
         player.insert(entry.playerItem, after: nil)
-        player.volume = storedVolume * duckGain
+        player.volume = storedVolume * duckGain * sleepFadeGain
         updateActionAtItemEnd()
         if wantsToPlay { startPlayer() }
     }
@@ -370,7 +374,12 @@ final class PlaybackDeck: TransitionDeck {
                     self.startPrerollEntry = nil
                     guard self.current === entry, self.wantsToPlay, !self.isHeldForBytes,
                           self.pendingSeek == nil, self.failure == nil else { return }
-                    guard finished else { return }
+                    guard finished else {
+                        self.startedOnBufferEnd = nil
+                        self.startPlayer()
+                        self.scheduleUnexpectedPauseRecovery(recheckAfterStart: true)
+                        return
+                    }
                     let ms = TrackLog.ms(since: startedAt)
                     PlaybackLog.debug("\(entry.item.id): preroll finished in \(ms)ms; starting at rate \(targetRate)", about: entry.item.trackID)
                     self.player.playImmediately(atRate: targetRate)
@@ -446,7 +455,7 @@ final class PlaybackDeck: TransitionDeck {
             let attempt = self.unexpectedPauseRestarts
             let rate = self.player.defaultRate > 0 ? self.player.defaultRate : 1
             PlaybackLog.info("\(entry.item.id): restarting after unexpected pause at \(String(format: "%.2f", self.position))s (attempt \(attempt)/\(Self.maxUnexpectedPauseRestarts))", about: entry.item.trackID)
-            if attempt == 1 {
+            if attempt == 1 || self.position <= 0.1 {
                 self.startPlayer()
             } else {
                 self.player.pause()
@@ -531,6 +540,7 @@ final class PlaybackDeck: TransitionDeck {
         current = next
         hasEnded = false
         pendingSeek = nil
+        seekGeneration += 1
         cancelPendingPreroll()
         wantsPreroll = false
         prerolled = false
@@ -541,7 +551,7 @@ final class PlaybackDeck: TransitionDeck {
             // The queue player refused (the item failed while waiting): put it in by hand.
             player.removeAllItems()
             player.insert(next.playerItem, after: nil)
-            player.volume = storedVolume * duckGain
+            player.volume = storedVolume * duckGain * sleepFadeGain
         }
         updateActionAtItemEnd()
         if wantsToPlay { startPlayer() }
@@ -555,6 +565,7 @@ final class PlaybackDeck: TransitionDeck {
         hasEnded = false
         failure = nil
         pendingSeek = nil
+        seekGeneration += 1
         resetPreroll()
         resetUnexpectedPauseRecovery()
     }
@@ -575,11 +586,13 @@ final class PlaybackDeck: TransitionDeck {
         guard wantsPreroll, !prerolling, !prerolled, !wantsToPlay, pendingSeek == nil,
               let entry = current, entry.playerItem.status == .readyToPlay, player.status == .readyToPlay else { return }
         prerolling = true
+        prerollGeneration += 1
+        let token = prerollGeneration
         let rate = player.defaultRate > 0 ? player.defaultRate : 1
         player.preroll(atRate: rate) { [weak self] _ in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let self, self.prerolling, self.current === entry else { return }
+                    guard let self, self.prerollGeneration == token, self.prerolling, self.current === entry else { return }
                     self.prerolling = false
                     // Finished or interrupted (a play or a seek cancels it), the deck is as ready
                     // as it is going to get.
@@ -590,6 +603,7 @@ final class PlaybackDeck: TransitionDeck {
     }
 
     private func cancelPendingPreroll() {
+        prerollGeneration += 1
         if prerolling || startPrerollEntry != nil { player.cancelPendingPrerolls() }
         prerolling = false
         startPrerollEntry = nil
@@ -729,6 +743,8 @@ final class PlaybackDeck: TransitionDeck {
         guard let entry = current else { return }
         hasEnded = false
         pendingSeek = time
+        seekGeneration += 1
+        let seekGen = seekGeneration
         cancelPendingPreroll()
         prerolled = false
         forgetBuffering()
@@ -745,15 +761,16 @@ final class PlaybackDeck: TransitionDeck {
         player.seek(to: CMTime(seconds: max(time, 0), preferredTimescale: 1_000), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    self?.seekFinished(entry, target: time, finished: finished)
+                    guard let self, self.seekGeneration == seekGen, self.current === entry else { return }
+                    self.seekFinished(entry, token: seekGen, target: time, finished: finished)
                     completion?(finished)
                 }
             }
         }
     }
 
-    private func seekFinished(_ entry: DeckEntry, target: TimeInterval = 0, finished: Bool = true) {
-        guard current === entry else { return }
+    private func seekFinished(_ entry: DeckEntry, token: Int, target: TimeInterval = 0, finished: Bool = true) {
+        guard current === entry, seekGeneration == token else { return }
         pendingSeek = nil
         attemptPreroll()
         if finished, wantsToPlay, !isHeldForBytes {
@@ -916,15 +933,20 @@ final class PlaybackDeck: TransitionDeck {
         let now = player.currentItem
         guard now !== current?.playerItem else { return }
         if let queued, now === queued.playerItem, let previous = current {
+            // Capture the outgoing item's end time before `current` switches to `queued` (whose
+            // own clock is ~0 s).
+            let rawEnd = previous.playerItem.currentTime()
+            let previousEnd = rawEnd.isNumeric && rawEnd.seconds.isFinite ? max(rawEnd.seconds, 0) : 0
             // The queue player advanced by itself.
             current = queued
             self.queued = nil
             hasEnded = false
             pendingSeek = nil
+            seekGeneration += 1
             forgetBuffering()
             unwatch(previous)
             updateActionAtItemEnd()
-            onEvent?(self, .advanced(from: previous, to: queued))
+            onEvent?(self, .advanced(from: previous, to: queued, previousEnd: previousEnd))
         }
     }
 

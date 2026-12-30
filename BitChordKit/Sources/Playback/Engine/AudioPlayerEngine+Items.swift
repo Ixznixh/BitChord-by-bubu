@@ -20,6 +20,7 @@ extension AudioPlayerEngine {
         preloadTask?.cancel()
         active.clear()
         position = start
+        pendingLoadSeek = nil
         isLoadingItem = true
         // Timed only when it is meant to play (a paused restore would time the listener), and a
         // retry (nil reason) keeps the original clock: first audio is measured from the tap.
@@ -47,9 +48,14 @@ extension AudioPlayerEngine {
                 let entry = try await self.makeEntry(for: item, on: deck, source: source, joined: joined, preciselyTimed: start > 0)
                 guard generation == self.loadGeneration, deck === self.active else { return }
                 let opened = TrackLog.ms(since: opening)
-                var at = start
-                if self.skipSilence, start <= 0.05, let lead = await self.leadingSkipTarget(for: item.id) {
+                var at = pendingLoadSeek ?? start
+                pendingLoadSeek = nil
+                if self.skipSilence, at <= 0.05, let lead = await self.leadingSkipTarget(for: item.id) {
                     at = lead
+                }
+                if let seeked = self.pendingLoadSeek {
+                    at = seeked
+                    self.pendingLoadSeek = nil
                 }
                 PlaybackLog.debug("\(item.id) opened in \(opened)ms (source and tracks); starting at \(at)s", about: item.trackID)
                 guard generation == self.loadGeneration, deck === self.active else { return }
@@ -394,9 +400,9 @@ extension AudioPlayerEngine {
 
     func handle(_ event: DeckEvent, from deck: PlaybackDeck) {
         switch event {
-        case .advanced(let from, let to):
+        case .advanced(let from, let to, let previousEnd):
             guard deck === active else { return }
-            itemEnded(from) { [self] in
+            itemEnded(from, at: previousEnd) { [self] in
                 crossfade.onActiveAdvanced()
                 itemBecameCurrent(to.item, reason: to.item.id == from.item.id ? .repeated : .ended)
                 entryBecameCurrent(to)

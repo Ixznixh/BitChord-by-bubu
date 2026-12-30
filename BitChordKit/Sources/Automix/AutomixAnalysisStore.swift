@@ -215,7 +215,7 @@ public final class AutomixAnalysisStore: @unchecked Sendable {
             lowEnergyCurve = analysis.lowEnergyCurve.map(StoredEnergy.init)
             // Keep full precision for finite vocal-mask values so readings near `neutralVocalActivity`
             // (0.5) never round onto the unmeasured sentinel when restored.
-            vocalActivityMask = analysis.vocalActivityMask.map { $0.isFinite ? $0 : 0 }
+            vocalActivityMask = analysis.vocalActivityMask.map { $0.isFinite ? $0 : TrackAnalysis.neutralVocalActivity }
             vocalProbability = analysis.vocalProbability
             headBeats = analysis.headBeats.map(StoredBeatSide.init)
             tailBeats = analysis.tailBeats.map(StoredBeatSide.init)
@@ -294,7 +294,7 @@ public final class AutomixAnalysisStore: @unchecked Sendable {
 
         init(_ window: CurveWindow) {
             startTime = window.startTime.isFinite ? window.startTime : 0
-            frameRate = window.frameRate.isFinite ? window.frameRate : automixLevelFrameRate
+            frameRate = window.frameRate.isFinite && window.frameRate > 0 ? window.frameRate : automixLevelFrameRate
             values = window.values.map { $0.isFinite ? $0 : 0 }
         }
 

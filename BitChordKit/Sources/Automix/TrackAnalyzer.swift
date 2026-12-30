@@ -181,7 +181,11 @@ public final class TrackAnalyzer: @unchecked Sendable {
 
     /// Where `trackId` stands, for stats for nerds and the scrubber marker.
     public func state(of trackId: String) -> AutomixAnalysisState {
-        withLock { AutomixAnalysisState.of(results[trackId] ?? TrackAnalysis(trackId: trackId), running: running.contains(trackId)) }
+        withLock {
+            let analysis = results[trackId] ?? TrackAnalysis(trackId: trackId)
+            if provisional.contains(trackId), analysis.isUsable { return .refining }
+            return AutomixAnalysisState.of(analysis, running: running.contains(trackId))
+        }
     }
 
     /// Waits until every job queued so far has finished. For callers that want a result now
@@ -425,6 +429,7 @@ public final class TrackAnalyzer: @unchecked Sendable {
             guard let length = await AutomixAudioDecoder.containerDuration(of: candidate.fileURL), length > 0 else { continue }
             if abs(length - durationSeconds) > Self.renditionDurationTolerance {
                 Self.logger.debug("Rendition \(candidate.key, privacy: .public) rejected for \(trackId, privacy: .public): \(length)s against \(durationSeconds)s expected")
+                _ = withLock { badRenditions.insert(candidate.key) }
                 continue
             }
             if candidate.key != own {

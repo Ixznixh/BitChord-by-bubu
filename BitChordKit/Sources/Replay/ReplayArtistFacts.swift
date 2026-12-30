@@ -78,7 +78,10 @@ public final class ReplayArtistFacts: ReplayArtistFactsReading, @unchecked Senda
     private let nowMillis: () -> Int64
     /// Whether genre lookups may run and their answers count. The app wires this to its
     /// `replayGenres` setting.
-    public var genresEnabled: Bool
+    public var genresEnabled: Bool {
+        get { lock.withLock { _genresEnabled } }
+        set { lock.withLock { _genresEnabled = newValue } }
+    }
     /// A YouTube Music artist search for the name, or nil when the app hasn't wired one.
     public var cardProvider: (@Sendable (String) async -> ReplayArtistCard?)?
     /// The artist's raw tag names from a MusicBrainz search, most voted first; nil when the
@@ -86,6 +89,7 @@ public final class ReplayArtistFacts: ReplayArtistFactsReading, @unchecked Senda
     public var tagProvider: (@Sendable (String) async -> [String]?)?
 
     private let lock = NSLock()
+    private var _genresEnabled: Bool
     private var known: [String: StoredArtist] = [:]
     private var queued: Set<String> = []
     private var pending: [String] = []
@@ -101,7 +105,7 @@ public final class ReplayArtistFacts: ReplayArtistFactsReading, @unchecked Senda
         nowMillis: @escaping () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) }
     ) {
         self.store = store
-        self.genresEnabled = genresEnabled
+        self._genresEnabled = genresEnabled
         self.nowMillis = nowMillis
     }
 
@@ -122,7 +126,7 @@ public final class ReplayArtistFacts: ReplayArtistFactsReading, @unchecked Senda
 
     public func replayGenres(for artist: String) -> [String] {
         lock.withLock {
-            guard genresEnabled else { return [] }
+            guard _genresEnabled else { return [] }
             return known[key(artist)]?.genres ?? []
         }
     }
@@ -146,7 +150,7 @@ public final class ReplayArtistFacts: ReplayArtistFactsReading, @unchecked Senda
     }
 
     public func noticed(_ artist: String) {
-        let enabled = lock.withLock { genresEnabled }
+        let enabled = lock.withLock { _genresEnabled }
         lock.withLock {
             let trimmed = artist.trimmingCharacters(in: .whitespacesAndNewlines)
             let k = key(trimmed)
@@ -221,7 +225,7 @@ public final class ReplayArtistFacts: ReplayArtistFactsReading, @unchecked Senda
                     revisionValue += 1
                 }
             }
-            let enabled = lock.withLock { genresEnabled }
+            let enabled = lock.withLock { _genresEnabled }
             if enabled, let tagProvider, (lock.withLock { known[key(name)]?.genres.isEmpty ?? true }) {
                 if requestSpacing > .zero {
                     try? await Task.sleep(for: requestSpacing)
@@ -292,7 +296,9 @@ public final class ReplayArtistFacts: ReplayArtistFactsReading, @unchecked Senda
     public func load() {
         guard let stored: Stored = try? store.load(Stored.self, from: Self.fileName) else { return }
         lock.withLock {
-            for artist in stored.artists { known[artist.key] = artist }
+            for artist in stored.artists where known[artist.key] == nil {
+                known[artist.key] = artist
+            }
         }
     }
 

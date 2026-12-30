@@ -526,7 +526,6 @@ public actor StreamResolver {
             guard let fresh = await visitorData.replaceRefusedVisitor(previous: previous) else { break }
             rotated = true
             previous = fresh
-            await extractor.onNetworkChanged()
             TrackLog.d(Self.logCategory, "YouTube: rotated anonymous visitor id (try \(attempt)/\(Self.tokenlessVisitorMaxAttempts)) after probe refusals", about: videoId)
             for profile in tokenlessProfiles {
                 guard generation == sessionGeneration, routeGen == routeGeneration else { return nil }

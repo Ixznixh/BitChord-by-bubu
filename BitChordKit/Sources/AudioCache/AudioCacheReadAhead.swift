@@ -175,6 +175,7 @@ actor AudioCacheReadAhead {
     func cacheWholeOnce(_ key: AudioCacheKey, source: any AudioRangeDataSource, onlyWhileTarget: Bool) async throws -> Bool {
         let total = try await store.contentInfo(for: key, source: source).contentLength
         var position: Int64 = 0
+        var sawUncommitted = false
         while position < total {
             // Checked per chunk, not once per pass: a long track can have the queue move on
             // partway through.
@@ -182,12 +183,22 @@ actor AudioCacheReadAhead {
             if Task.isCancelled { return false }
             let length = min(Self.chunkBytes, total - position)
             if await store.cachedBytes(key, position: position, length: length) < length {
-                try await fetch(key, range: position..<(position + length), source: source)
-                if await store.cachedBytes(key, position: position, length: length) < length { return false }
+                if await store.availableBytes(key, position: position, length: length) < length {
+                    try await fetch(key, range: position..<(position + length), source: source)
+                }
+                if await store.cachedBytes(key, position: position, length: length) < length {
+                    if await store.availableBytes(key, position: position, length: length) >= length {
+                        // In-flight player fetch owns these bytes on disk; finish the rest of the
+                        // track now rather than aborting at byte 0.
+                        sawUncommitted = true
+                    } else {
+                        return false
+                    }
+                }
             }
             position += length
         }
-        return true
+        return !sawUncommitted || await store.isFullyCached(key)
     }
 
     /// Pulls `range` of `key` into the cache; only the gaps are fetched. Failures are logged and

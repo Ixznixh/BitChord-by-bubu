@@ -227,6 +227,8 @@ public final class AudioPlayerEngine {
     @ObservationIgnored var resumeAfterInterruption = false
 
     @ObservationIgnored var isLoadingItem = false
+    /// Seek target requested while `openItem` is still awaiting `makeEntry`, applied before playback starts.
+    @ObservationIgnored var pendingLoadSeek: TimeInterval?
     /// The item opened last and when it was asked for, until its first audio is logged: the one
     /// figure a slow start or a swap's silence is measured by.
     @ObservationIgnored var awaitingFirstAudio: (itemID: String, since: ContinuousClock.Instant)?
@@ -434,6 +436,12 @@ public final class AudioPlayerEngine {
         let target = min(max(time, 0), upper)
         position = target
         hasEnded = false
+        if isLoadingItem {
+            pendingLoadSeek = target
+            publishNowPlaying()
+            checkpoint()
+            return
+        }
         // Sought mid-song as it was opened, this entry's clock would be off from the sound for the
         // rest of the track. Opened afresh it walks its frames first: a silent wait, once per item.
         if target > 0, let item = currentItem, let entry = active.current, entry.item.id == item.id, !entry.isPreciselyTimed {
@@ -445,8 +453,8 @@ public final class AudioPlayerEngine {
             return
         }
         let seeking = ContinuousClock.now
-        active.seek(to: target) { [weak self] _ in
-            guard let self else { return }
+        active.seek(to: target) { [weak self] finished in
+            guard let self, finished else { return }
             self.position = self.active.position
             self.publishNowPlaying()
             self.logClock("a seek to \(String(format: "%.3f", target))s, \(TrackLog.ms(since: seeking))ms after it was asked for", on: self.active)

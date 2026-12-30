@@ -202,7 +202,7 @@ public final class TransitionFilterProcessor: FloatAudioProcessor, @unchecked Se
             rs.pointee.currentLowPassHz >= Self.openHz - Self.settledHz &&
             rs.pointee.currentHighPassHz <= Self.offHz + Self.settledHz
         let echoParked = targetEchoWet <= Self.settledEchoWet && rs.pointee.currentEchoWet <= Self.settledEchoWet
-        if filterParked && echoParked { return }
+        if filterParked && echoParked && rs.pointee.currentEchoWet == 0 { return }
 
         let stride = channels.stride
         let stages = Self.stages

@@ -24,7 +24,7 @@ public final class WebViewPoTokenProvider: StreamPoTokenProvider {
     private var web: PoTokenWebSession?
     private var webSessionId: String?
     private var streamingToken: String?
-    private var creating: Task<PoTokenWebSession, Error>?
+    private var creating: (sessionId: String, task: Task<(PoTokenWebSession, String), Error>)?
     /// A web engine that cannot run our static page at all; nothing will change that this run.
     private var webViewBroken = false
     /// Bumped by `close()`. A call a timeout gave up on keeps running; it must not commit the
@@ -77,13 +77,14 @@ public final class WebViewPoTokenProvider: StreamPoTokenProvider {
             }
         } catch {
             streamLog.warning("PoToken warm-up failed: \(error.localizedDescription, privacy: .public)")
+            if error is StreamTimeoutError { await close() }
             if case StreamPoTokenError.badWebView = error { webViewBroken = true }
         }
     }
 
     public func close() async {
         closes += 1
-        creating?.cancel()
+        creating?.task.cancel()
         creating = nil
         web?.close()
         web = nil
@@ -125,34 +126,45 @@ public final class WebViewPoTokenProvider: StreamPoTokenProvider {
         web = nil
         webSessionId = nil
         streamingToken = nil
-        let task: Task<PoTokenWebSession, Error>
-        if let creating {
-            task = creating
+        let task: Task<(PoTokenWebSession, String), Error>
+        if !forceRecreate, let existing = creating, existing.sessionId == sessionId {
+            task = existing.task
         } else {
+            creating?.task.cancel()
             let session = self.session
             let attach = attachWebView
-            task = Task { @MainActor in try await PoTokenWebSession.create(session: session, attach: attach) }
-            creating = task
+            let built = Task { @MainActor () -> (PoTokenWebSession, String) in
+                let fresh = try await PoTokenWebSession.create(session: session, attach: attach)
+                // The streaming token has to be minted exactly once, before any video token.
+                do {
+                    let streaming = try await fresh.mint(identifier: sessionId)
+                    return (fresh, streaming)
+                } catch {
+                    fresh.close()
+                    throw error
+                }
+            }
+            creating = (sessionId, built)
+            task = built
         }
         let fresh: PoTokenWebSession
-        do {
-            fresh = try await task.value
-        } catch {
-            if creating == task { creating = nil }
-            throw error
-        }
-        if creating == task { creating = nil }
-        // The streaming token has to be minted exactly once, before any video token.
         let streaming: String
         do {
-            streaming = try await fresh.mint(identifier: sessionId)
+            (fresh, streaming) = try await task.value
         } catch {
-            fresh.close()
+            if creating?.task == task { creating = nil }
             throw error
         }
+        if creating?.task == task { creating = nil }
         guard closes == closesAtStart else {
             fresh.close()
             throw StreamPoTokenError.failed("the provider was closed while this instance was being built")
+        }
+        // Another caller awaiting the same session task may have already committed it.
+        if let web, let streamingToken, webSessionId == sessionId, !web.isExpired, !web.isDead {
+            if web === fresh { return (web, streamingToken, true) }
+            fresh.close()
+            return (web, streamingToken, false)
         }
         web = fresh
         webSessionId = sessionId

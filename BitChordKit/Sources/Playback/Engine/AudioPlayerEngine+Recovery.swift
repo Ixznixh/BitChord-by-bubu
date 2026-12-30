@@ -22,9 +22,10 @@ extension AudioPlayerEngine {
         // source, not an attempt spent.
         if let missing = Self.missingFile(in: error, item: item), let sourceRecovery, !restreamedMissingFiles.contains(item.id) {
             restreamedMissingFiles.insert(item.id)
+            let generation = loadGeneration
             Task { [weak self] in
                 let replacement = try? await sourceRecovery(item, .missingLocalFile(missing))
-                guard let self, self.currentItem?.id == item.id else { return }
+                guard let self, self.loadGeneration == generation, self.currentItem?.id == item.id else { return }
                 guard let replacement else {
                     PlaybackLog.warning("\(item.id) is a local file that is gone and has no stream behind it", about: item.trackID)
                     self.recordFailure(item: item, error: error, at: at)
@@ -94,13 +95,16 @@ extension AudioPlayerEngine {
             // Read now, not after the delay: it describes this failure.
             let networkFault = RecoveryLedger.isNetworkFault(error)
             let reason: RecoveryReason = RecoveryLedger.isSystemFault(error) ? .systemFault : .retry(attempt: attempt, networkFault: networkFault)
+            let generation = loadGeneration
             Task { [weak self] in
                 // Long enough for the failed source to let go of its cache entry.
                 try? await Task.sleep(for: .seconds(RecoveryLedger.recoveryDelay))
                 // Play in the meantime already reopened it (see `play()`): that open stands.
-                guard let self, self.currentItem?.id == item.id, !self.isLoadingItem, !self.active.isPlaying else { return }
+                guard let self, self.loadGeneration == generation, self.currentItem?.id == item.id,
+                      !self.isLoadingItem, !self.active.isPlaying else { return }
                 let replacement = try? await sourceRecovery?(item, reason)
-                guard self.currentItem?.id == item.id else { return }
+                guard self.loadGeneration == generation, self.currentItem?.id == item.id,
+                      !self.isLoadingItem, !self.active.isPlaying else { return }
                 PlaybackLog.debug("retrying \(item.id) from \(position)s (attempt \(attempt))", about: item.trackID)
                 var reopened = item
                 if let replacement { reopened.source = replacement }
@@ -120,9 +124,10 @@ extension AudioPlayerEngine {
             isLoadingItem = false
             updatePlayingState()
             guard let skipReason else { return }
+            let generation = loadGeneration
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(RecoveryLedger.recoveryDelay))
-                guard let self, self.currentItem?.id == item.id else { return }
+                guard let self, self.loadGeneration == generation, self.currentItem?.id == item.id else { return }
                 self.skipPastUnplayable(item, reason: skipReason)
             }
         }
@@ -140,8 +145,8 @@ extension AudioPlayerEngine {
     /// which ExoPlayer on Android doesn't, so this goes beyond the port. An end that comes back at the
     /// same place with nothing new on disk is taken as real: each reopen has to have gained position
     /// or bytes, so a wrong length can't send it round for ever.
-    func itemEnded(_ entry: DeckEntry, genuine: @escaping @MainActor () -> Void) {
-        let at = position
+    func itemEnded(_ entry: DeckEntry, at reportedPosition: TimeInterval? = nil, genuine: @escaping @MainActor () -> Void) {
+        let at = reportedPosition ?? position
         guard let known = entry.lengthBeyondEnd(at: at) else {
             genuine()
             return

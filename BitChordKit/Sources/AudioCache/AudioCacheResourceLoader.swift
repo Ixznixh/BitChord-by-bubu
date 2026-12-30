@@ -162,13 +162,18 @@ final class AudioCacheResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @
                 }
                 do {
                     let subscription = try await store.subscribe(key, at: position, wantEnd: range.upperBound, source: source, info: info)
+                    let store = self.store
                     do {
-                        for try await piece in subscription.stream {
-                            arrived()
-                            let take = min(Int64(piece.count), range.upperBound - position)
-                            respond(take == Int64(piece.count) ? piece : piece.prefix(Int(take)))
-                            position += take
-                            if position >= range.upperBound { break }
+                        try await withTaskCancellationHandler {
+                            for try await piece in subscription.stream {
+                                arrived()
+                                let take = min(Int64(piece.count), range.upperBound - position)
+                                respond(take == Int64(piece.count) ? piece : piece.prefix(Int(take)))
+                                position += take
+                                if position >= range.upperBound { break }
+                            }
+                        } onCancel: {
+                            Task { await store.release(subscription, cancelled: true) }
                         }
                     } catch {
                         await store.release(subscription, cancelled: Task.isCancelled)

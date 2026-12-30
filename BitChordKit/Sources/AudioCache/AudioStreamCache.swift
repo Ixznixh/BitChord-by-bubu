@@ -334,7 +334,11 @@ public final class AudioStreamCache: Sendable {
     public func cacheWholeTrack(_ key: AudioCacheKey, source: any AudioRangeDataSource) async {
         guard !Task.isCancelled else { return }
         do {
-            _ = try await readAhead.cacheWholeOnce(key, source: source, onlyWhileTarget: false)
+            for _ in 0..<8 {
+                if try await readAhead.cacheWholeOnce(key, source: source, onlyWhileTarget: false) { return }
+                guard !Task.isCancelled else { return }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
         } catch {
             TrackLog.d(AudioCacheStore.category, "smart track buffer stopped for \(key): \(error)", about: key.trackID)
         }
