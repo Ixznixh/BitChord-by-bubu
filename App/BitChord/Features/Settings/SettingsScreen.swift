@@ -153,8 +153,14 @@ struct SettingsScreen: View {
             exportDocument = nil
         }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: SettingsBackupDocument.readableContentTypes) { result in
-            guard case .success(let url) = result else { return }
-            importStatus = SettingsBackup.importStatus(Result { try backup.restore(from: Self.read(url)) })
+            switch result {
+            case .success(let url):
+                importStatus = SettingsBackup.importStatus(Result { try backup.restore(from: Self.read(url)) })
+            case .failure(let error):
+                if (error as NSError).code != NSUserCancelledError {
+                    importStatus = SettingsBackup.importStatus(.failure(error))
+                }
+            }
         }
     }
 

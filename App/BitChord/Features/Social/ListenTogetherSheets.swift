@@ -370,6 +370,7 @@ private struct CodeCell: View {
     let active: Bool
     let enabled: Bool
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var caretVisible = true
 
     var body: some View {
@@ -387,6 +388,7 @@ private struct CodeCell: View {
                     .frame(width: 2, height: 22)
                     .opacity(caretVisible ? 1 : 0)
                     .onAppear {
+                        guard !reduceMotion else { return }
                         withAnimation(.linear(duration: 0.6).repeatForever(autoreverses: true)) { caretVisible = false }
                     }
             }

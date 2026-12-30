@@ -110,6 +110,10 @@ struct QueuePanel: View {
                         hasScrolledOnce = true
                     }
                 }
+                .onDisappear {
+                    undoDismissTask?.cancel()
+                    undoDismissTask = nil
+                }
                 .onChange(of: player.currentIndex) { _, _ in
                     undoDismissTask?.cancel()
                     undoSnapshot = nil
@@ -220,9 +224,7 @@ struct QueuePanel: View {
         undoDismissTask = Task {
             try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled else { return }
-            await MainActor.run {
-                withAnimation(.easeOut(duration: 0.2)) { undoSnapshot = nil }
-            }
+            withAnimation(.easeOut(duration: 0.2)) { undoSnapshot = nil }
         }
     }
 
@@ -312,7 +314,7 @@ private struct QueueRowView: View {
         .listRowSeparator(.hidden)
         .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
         .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
+        .accessibilityAddTraits(locked ? [] : .isButton)
         .accessibilityAction(named: Text(L10n.removeFromQueue)) { if !locked { onRemove() } }
         .accessibilityHint(isCurrent || locked ? "" : L10n.dragToReorder)
         .accessibilityIdentifier(isCurrent ? "queue.nowPlaying" : "queue.row")

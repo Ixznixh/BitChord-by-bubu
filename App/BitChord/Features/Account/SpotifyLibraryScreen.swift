@@ -148,7 +148,9 @@ struct SpotifyLibraryScreen: View {
         let library = SpotifyLibrary(auth: SpotifyTokenStoreAdapter(store: model.canvas.spotifyTokens),
                                      session: BitChordHTTP.session)
         do {
-            playlists = try await library.playlists()
+            let loaded = try await library.playlists()
+            guard !Task.isCancelled else { return }
+            playlists = loaded
         } catch {
             if !Task.isCancelled {
                 errorMessage = error.localizedDescription

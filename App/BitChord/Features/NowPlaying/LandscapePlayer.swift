@@ -100,6 +100,7 @@ struct LandscapePlayer: View {
             }
             .buttonStyle(.plain)
             .padding(.top, 2)
+            .opacity(settings.hidePlayerHandle ? 0 : 1)
             .accessibilityLabel(L10n.close)
             .accessibilityIdentifier("nowPlaying.close")
             .dockFade()
@@ -197,8 +198,12 @@ struct LandscapePlayer: View {
                             if !rendered { model.clearLiveCanvasBlur() }
                         },
                         onCanvasFrame: { frame in
-                            model.tint.receiveCanvasFrameSync(frame)
-                            model.updateLiveCanvasBlur(from: frame)
+                            if settings.legacyMeshGradient {
+                                model.legacyPalette.receiveCanvasFrameSync(frame)
+                            } else {
+                                model.tint.receiveCanvasFrameSync(frame)
+                                model.updateLiveCanvasBlur(from: frame)
+                            }
                         }
                     )
                     .docked(open: rect, shape: ArtworkShape(corner: 10, castsShadow: image != nil), pose: pose)

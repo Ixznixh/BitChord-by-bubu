@@ -662,13 +662,13 @@ struct PillWidgetView: View {
                                   opacity: face.opacity(.like), isLive: face.hasTrack, glyph: 18, height: 38, fillsWidth: false)
                     Spacer(minLength: 0)
                     WidgetControl(intent: PreviousTrackIntent(), symbol: "backward.fill", label: SharedStrings.widgetPrevious,
-                                  opacity: face.opacity(.previous), isLive: face.hasTrack, glyph: 17, height: 38, fillsWidth: false)
+                                  opacity: face.opacity(.previous), isLive: face.hasTrack && face.previousEnabled, glyph: 17, height: 38, fillsWidth: false)
                     Spacer(minLength: 0)
                     WidgetControl(intent: TogglePlaybackIntent(), symbol: face.toggleSymbol, label: face.toggleLabel,
                                   opacity: face.opacity(.togglePlayPause), isLive: face.hasTrack, glyph: 21, height: 38, fillsWidth: false)
                     Spacer(minLength: 0)
                     WidgetControl(intent: NextTrackIntent(), symbol: "forward.fill", label: SharedStrings.widgetNext,
-                                  opacity: face.opacity(.next), isLive: face.hasTrack, glyph: 17, height: 38, fillsWidth: false)
+                                  opacity: face.opacity(.next), isLive: face.hasTrack && face.nextEnabled, glyph: 17, height: 38, fillsWidth: false)
                     Spacer(minLength: 0)
                     WidgetControl(intent: ToggleShuffleIntent(), symbol: "shuffle", label: face.shuffleLabel,
                                   opacity: face.opacity(.shuffle), isLive: face.hasTrack, glyph: 16, height: 38, fillsWidth: false,
@@ -743,11 +743,11 @@ struct LargeWidgetView: View {
                 WidgetControl(intent: ToggleLikeIntent(), symbol: face.likeSymbol, label: face.likeLabel,
                               opacity: face.opacity(.like), isLive: face.hasTrack, glyph: 18, height: 44)
                 WidgetControl(intent: PreviousTrackIntent(), symbol: "backward.fill", label: SharedStrings.widgetPrevious,
-                              opacity: face.opacity(.previous), isLive: face.hasTrack, glyph: 20, height: 44)
+                              opacity: face.opacity(.previous), isLive: face.hasTrack && face.previousEnabled, glyph: 20, height: 44)
                 WidgetControl(intent: TogglePlaybackIntent(), symbol: face.toggleSymbol, label: face.toggleLabel,
                               opacity: face.opacity(.togglePlayPause), isLive: face.hasTrack, glyph: 26, height: 44)
                 WidgetControl(intent: NextTrackIntent(), symbol: "forward.fill", label: SharedStrings.widgetNext,
-                              opacity: face.opacity(.next), isLive: face.hasTrack, glyph: 20, height: 44)
+                              opacity: face.opacity(.next), isLive: face.hasTrack && face.nextEnabled, glyph: 20, height: 44)
                 WidgetControl(intent: ToggleShuffleIntent(), symbol: "shuffle", label: face.shuffleLabel,
                               opacity: face.opacity(.shuffle), isLive: face.hasTrack, glyph: 18, height: 44,
                               isOn: face.hasTrack && face.shuffleEnabled)

@@ -113,6 +113,8 @@ struct EqualizerScreen: View {
                 if let saved = presetStore.save(name: newPresetName, bandGainsDb: gains, preampDb: 0) {
                     Haptics.shared.play(.select)
                     backupStatus = "Saved preset \"\(saved.name)\""
+                } else {
+                    backupStatus = "Enter a preset name to save."
                 }
                 newPresetName = ""
             }
@@ -245,6 +247,7 @@ struct EqualizerScreen: View {
                             .frame(width: 32, height: 32)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Delete \(preset.name)")
                 }
             }
         }

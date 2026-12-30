@@ -29,48 +29,66 @@ enum LyricsShareVideo {
         ]
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: attrs)
         writer.add(input)
-        writer.startWriting()
+        guard writer.startWriting() else {
+            try? FileManager.default.removeItem(at: outputURL)
+            throw writer.error ?? CocoaError(.coderValueNotFound)
+        }
         writer.startSession(atSourceTime: .zero)
 
         let totalFrames = max(1, Int(durationSeconds * Double(fps)))
         let cgImage = cardImage.cgImage
 
-        for frameIndex in 0..<totalFrames {
-            while !input.isReadyForMoreMediaData {
-                try await Task.sleep(for: .milliseconds(5))
-            }
-            guard let pool = adaptor.pixelBufferPool else { break }
-            var pixelBuffer: CVPixelBuffer?
-            CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pixelBuffer)
-            guard let buffer = pixelBuffer else { continue }
+        do {
+            for frameIndex in 0..<totalFrames {
+                while !input.isReadyForMoreMediaData {
+                    try Task.checkCancellation()
+                    if writer.status == .failed || writer.status == .cancelled {
+                        throw writer.error ?? CancellationError()
+                    }
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+                try Task.checkCancellation()
+                guard let pool = adaptor.pixelBufferPool else { break }
+                var pixelBuffer: CVPixelBuffer?
+                CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pixelBuffer)
+                guard let buffer = pixelBuffer else { continue }
 
-            CVPixelBufferLockBaseAddress(buffer, [])
-            if let ctx = CGContext(
-                data: CVPixelBufferGetBaseAddress(buffer),
-                width: Int(size.width),
-                height: Int(size.height),
-                bitsPerComponent: 8,
-                bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
-                space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
-            ), let cgImage {
-                let progress = Double(frameIndex) / Double(max(1, totalFrames - 1))
-                let scale = 1.0 + 0.03 * sin(progress * .pi)
-                let drawW = size.width * scale
-                let drawH = size.height * scale
-                let origin = CGPoint(x: (size.width - drawW) / 2, y: (size.height - drawH) / 2)
-                ctx.draw(cgImage, in: CGRect(origin: origin, size: CGSize(width: drawW, height: drawH)))
+                CVPixelBufferLockBaseAddress(buffer, [])
+                if let ctx = CGContext(
+                    data: CVPixelBufferGetBaseAddress(buffer),
+                    width: Int(size.width),
+                    height: Int(size.height),
+                    bitsPerComponent: 8,
+                    bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+                ), let cgImage {
+                    let progress = Double(frameIndex) / Double(max(1, totalFrames - 1))
+                    let scale = 1.0 + 0.03 * sin(progress * .pi)
+                    let drawW = size.width * scale
+                    let drawH = size.height * scale
+                    let origin = CGPoint(x: (size.width - drawW) / 2, y: (size.height - drawH) / 2)
+                    ctx.draw(cgImage, in: CGRect(origin: origin, size: CGSize(width: drawW, height: drawH)))
+                }
+                CVPixelBufferUnlockBaseAddress(buffer, [])
+                let pts = CMTime(value: CMTimeValue(frameIndex), timescale: fps)
+                if !adaptor.append(buffer, withPresentationTime: pts) {
+                    throw writer.error ?? CocoaError(.coderValueNotFound)
+                }
             }
-            CVPixelBufferUnlockBaseAddress(buffer, [])
-            let pts = CMTime(value: CMTimeValue(frameIndex), timescale: fps)
-            adaptor.append(buffer, withPresentationTime: pts)
-        }
 
-        input.markAsFinished()
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            writer.finishWriting { continuation.resume() }
+            input.markAsFinished()
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                writer.finishWriting { continuation.resume() }
+            }
+            if writer.status != .completed {
+                throw writer.error ?? CocoaError(.coderValueNotFound)
+            }
+            return outputURL
+        } catch {
+            writer.cancelWriting()
+            try? FileManager.default.removeItem(at: outputURL)
+            throw error
         }
-        if let error = writer.error { throw error }
-        return outputURL
     }
 }

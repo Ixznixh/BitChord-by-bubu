@@ -130,6 +130,7 @@ struct LyricsShareSheet: View {
                               symbol: model.story ? "rectangle" : "rectangle.portrait",
                               accent: false, enabled: model.canToggleStory) {
                 Haptics.shared.play(.tap)
+                exportedVideoURL = nil
                 Task { await model.toggleStory() }
             }
             .frame(maxWidth: .infinity)
@@ -218,12 +219,10 @@ struct LyricsShareSheet: View {
                     let selected = model.theme == theme
                     Button {
                         Haptics.shared.play(.select)
+                        guard theme != model.theme, !model.saving else { return }
                         exportedVideoURL = nil
                         Task {
                             await model.selectTheme(theme)
-                            if model.theme == theme {
-                                exportedVideoURL = nil
-                            }
                         }
                     } label: {
                         HStack(spacing: 6) {

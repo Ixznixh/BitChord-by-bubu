@@ -70,10 +70,11 @@ struct AudioPipelineSheet: View {
     @Environment(PlayerController.self) private var player: PlayerController?
     @Environment(AppSettings.self) private var settings: AppSettings?
     @State private var copied = false
+    @State private var copyResetTask: Task<Void, Never>?
 
-    private var diagnosticsText: String {
-        // Capture stats, output, and pipeline from one consistent instant so Copy/Share never
-        // mixes an earlier pipeline verdict with newer route or codec stats.
+    private var snapshot: (pipeline: AudioPipeline, report: String) {
+        // Capture stats, output, and pipeline from one consistent instant so the screen, Copy,
+        // and Share never disagree about route or codec stats.
         if let player, let settings {
             let liveStats = PlayerQuality.snapshot(player: player)
             let liveOutput = AudioOutputStatus.shared.current
@@ -82,13 +83,15 @@ struct AudioPipelineSheet: View {
                 output: liveOutput,
                 dsp: PlayerPipelineWording.dspSettings(settings, signalPath: player.signalPath)
             )
-            return AudioPipelineDiagnostics.format(pipeline: livePipeline, output: liveOutput, stats: liveStats)
+            return (livePipeline, AudioPipelineDiagnostics.format(pipeline: livePipeline, output: liveOutput, stats: liveStats))
         }
-        return AudioPipelineDiagnostics.format(pipeline: pipeline)
+        return (pipeline, AudioPipelineDiagnostics.format(pipeline: pipeline))
     }
 
     var body: some View {
-        let report = diagnosticsText
+        let current = snapshot
+        let displayPipeline = current.pipeline
+        let report = current.report
         VStack(spacing: 0) {
             VStack(spacing: 4) {
                 Text(L10n.audioPipeline)
@@ -105,13 +108,13 @@ struct AudioPipelineSheet: View {
             Divider().overlay(Color.white.opacity(0.12))
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(pipeline.stages.enumerated()), id: \.element.id) { index, stage in
+                    ForEach(Array(displayPipeline.stages.enumerated()), id: \.element.id) { index, stage in
                         StageView(
                             stage: stage,
                             index: index,
-                            isLast: index == pipeline.stages.count - 1,
+                            isLast: index == displayPipeline.stages.count - 1,
                             flowing: isPlaying && !reduceMotion,
-                            count: pipeline.stages.count
+                            count: displayPipeline.stages.count
                         )
                     }
                 }
@@ -124,8 +127,10 @@ struct AudioPipelineSheet: View {
                     Haptics.shared.play(.select)
                     UIPasteboard.general.string = report
                     copied = true
-                    Task {
+                    copyResetTask?.cancel()
+                    copyResetTask = Task {
                         try? await Task.sleep(for: .seconds(2))
+                        guard !Task.isCancelled else { return }
                         copied = false
                     }
                 } label: {

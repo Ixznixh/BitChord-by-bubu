@@ -425,6 +425,7 @@ struct LastfmLoginAlert: View {
             AlertRule()
             AlertAction(label: L10n.cancel, action: dismiss)
         }
+        .onDisappear { signIn.close() }
     }
 
     private func dismiss() {
