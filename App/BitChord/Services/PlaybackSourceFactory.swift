@@ -872,6 +872,7 @@ final class PlaybackSourceFactory {
     /// local/saved/network/playlist items or when no resolved stream is available yet.
     func wholeTrackBufferTarget(for song: Song, stream: ResolvedStream?) async -> (AudioCacheKey, any AudioRangeDataSource)? {
         guard let stream,
+              !stream.isExpired(),
               cache != nil,
               SourceRegistry.parseTrackKey(song.videoId) == nil,
               Self.localFileURL(of: song) == nil,

@@ -29,6 +29,7 @@ final class PhoneConnectService {
         var pendingKey: Data?
         var channel: ConnectCrypto.Channel?
         var outstandingWrites = 0
+        var needsPublish = false
         var lastQueue: Data?
         var queueStart = 0
         var queueIDs: [String] = []
@@ -230,7 +231,12 @@ final class PhoneConnectService {
             Task { @MainActor in
                 guard let self, let connection, let peer = self.peer, peer.connection === connection else { return }
                 peer.outstandingWrites = max(0, peer.outstandingWrites - 1)
-                if error != nil { self.disconnect() }
+                if error != nil {
+                    self.disconnect()
+                } else if peer.needsPublish, peer.outstandingWrites < 8 {
+                    peer.needsPublish = false
+                    self.publish(peer)
+                }
             }
         })
     }
@@ -384,6 +390,11 @@ final class PhoneConnectService {
 
     private func publish(_ peer: Peer) {
         guard self.peer === peer, peer.phase == .active else { return }
+        if peer.outstandingWrites >= 10 {
+            peer.needsPublish = true
+            return
+        }
+        peer.needsPublish = false
         let song = player.currentSong
         var state: [String: Any] = [
             "t": "state", "active": song != nil && !player.isInParty, "playing": player.isPlaying && !player.isInParty,

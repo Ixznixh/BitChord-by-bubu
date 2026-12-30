@@ -255,7 +255,11 @@ final class AutomixTransitionPlanner: TransitionPlanning {
             ]
             if let url = components.url { return url }
         }
-        return URL(string: "bitchord://watch?v=\(song.videoId)")!
+        var components = URLComponents()
+        components.scheme = "bitchord"
+        components.host = "watch"
+        components.queryItems = [URLQueryItem(name: "v", value: song.videoId)]
+        return components.url ?? URL(string: "bitchord://watch")!
     }
 
     static func info(_ song: Song, durationSeconds: Double) -> TransitionTrackInfo {

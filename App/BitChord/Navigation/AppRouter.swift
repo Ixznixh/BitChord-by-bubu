@@ -125,6 +125,8 @@ final class AppRouter {
         }
     }
 
+    @ObservationIgnored private var trackResolveTask: Task<Void, Never>?
+
     /// Routes a deep link. Playback requests go to `player` through `resolveTrack`, which looks
     /// the track up so it has a title and artwork before it starts.
     func handle(
@@ -166,9 +168,11 @@ final class AppRouter {
             player?.play()
         case .track(let videoId):
             sheet = nil
-            Task { @MainActor in
+            trackResolveTask?.cancel()
+            trackResolveTask = Task { @MainActor in
                 let song = await resolveTrack(videoId) ?? Song(videoId: videoId, title: "", artist: "")
-                player?.playSong(song, source: QueueSource(title: L10n.sharedLink, type: .sharedLink, id: videoId))
+                guard !Task.isCancelled, let player else { return }
+                player.playSong(song, source: QueueSource(title: L10n.sharedLink, type: .sharedLink, id: videoId))
                 self.nowPlaying.open()
             }
         }

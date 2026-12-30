@@ -213,6 +213,8 @@ final class PlayerController {
         sources.onLoudness = nil
         addonCachePurge?.cancel()
         addonCachePurge = nil
+        currentTrackBufferTask?.cancel()
+        currentTrackBufferTask = nil
         versionLookups.values.forEach { $0.cancel() }
         versionLookups.removeAll()
         qualityUpgrades?.shutdown()
@@ -860,6 +862,8 @@ final class PlayerController {
             if let stream = sources.facts.stream(for: item.id) { currentStream = stream }
             return
         }
+        currentTrackBufferTask?.cancel()
+        currentTrackBufferTask = nil
         currentStream = nil
         engine.replaceCurrent(with: item, dropIfStillOpening: dropIfStillOpening)
     }
@@ -1000,6 +1004,7 @@ final class PlayerController {
         return ["playing:\(engine.playWhenReady)", "unmetered:\(sources.isUnmetered())",
                 "wifiOnly:\(SmartCachePolicy.shared.wifiOnlySmartCache)",
                 "smartBuffer:\(SmartCachePolicy.shared.smartTrackBuffering)",
+                "conserveBattery:\(PowerProfile.shared.shouldConserveBattery)",
                 "direct:\(settings.directSourceStream)", Self.itemID(for: current)]
             + state.upcoming.prefix(AudioStreamCache.queueDepth).map(Self.itemID(for:))
     }

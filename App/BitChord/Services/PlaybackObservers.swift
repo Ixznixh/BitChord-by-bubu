@@ -1,4 +1,5 @@
 import BitChordCore
+import CryptoKit
 import Foundation
 import Integrations
 import Playback
@@ -82,7 +83,7 @@ final class ScrobblingObserver: PlaybackEventObserver {
                         canSendListenBrainz: state.listenBrainzScrobble,
                         listenBrainzGeneration: state.listenBrainzGeneration
                     )
-                case .retryLater, .rejectedPermanent:
+                case .retryLater:
                     await queue.enqueue(
                         PendingScrobble(
                             service: .lastFM,
@@ -94,6 +95,8 @@ final class ScrobblingObserver: PlaybackEventObserver {
                         ),
                         generation: state.lastFMGeneration
                     )
+                case .rejectedPermanent:
+                    break
                 }
             }
         )
@@ -159,10 +162,11 @@ final class ScrobblingObserver: PlaybackEventObserver {
         let configuration = Self.configuration(settings)
         // A finished listen only when the track was listened to the end (an advance, a repeat, a
         // crossfade at its end): a skip is not a listen (Android `if (prevSong != null && ended …)`).
-        if let previous, previousListened, anyEnabled, settings.listenBrainzEnabled {
+        if let previous, previousListened, anyEnabled, settings.listenBrainzEnabled, startedAtMs > 0 {
             submitListenBrainzFinished(previous, endMs: previousPositionMs)
         }
         pendingStart = nil
+        startedAtMs = 0
         guard anyEnabled else { return }
         startedAtMs = Int64(Date().timeIntervalSince1970 * 1_000)
         Task { await tracker.updateConfiguration(configuration) }
@@ -182,8 +186,13 @@ final class ScrobblingObserver: PlaybackEventObserver {
     }
 
     func playback(didChangePlaying isPlaying: Bool, song: Song, positionMs: Int64, durationMs: Int64) {
-        guard anyEnabled else { return }
         let tracker = self.tracker
+        guard anyEnabled else {
+            if !isPlaying {
+                Task { await tracker.notePlayingChanged(isPlaying: false, song: song, durationMs: durationMs > 0 ? durationMs : nil) }
+            }
+            return
+        }
         if isPlaying, let pending = pendingStart, pending.song.videoId == song.videoId {
             pendingStart = nil
             // The listen starts when it's heard, not when the row was restored paused (Android
@@ -194,6 +203,12 @@ final class ScrobblingObserver: PlaybackEventObserver {
             return
         }
         Task { await tracker.notePlayingChanged(isPlaying: isPlaying, song: song, durationMs: durationMs > 0 ? durationMs : nil) }
+    }
+
+    func playback(didSwapTo song: Song) {
+        if let pending = pendingStart {
+            pendingStart = (song, pending.durationMs)
+        }
     }
 
     func playbackDidStop() {
@@ -231,7 +246,7 @@ final class ScrobblingObserver: PlaybackEventObserver {
             switch outcome {
             case .sent:
                 await Self.flushPending(queue: queue, gate: gate, session: session, listenBrainz: client)
-            case .retryLater, .rejectedPermanent:
+            case .retryLater:
                 await queue.enqueue(
                     PendingScrobble(
                         service: .listenBrainz,
@@ -243,6 +258,8 @@ final class ScrobblingObserver: PlaybackEventObserver {
                     ),
                     generation: state.listenBrainzGeneration
                 )
+            case .rejectedPermanent:
+                break
             }
         }
     }
@@ -332,6 +349,13 @@ final class DiscordPresenceObserver: PlaybackEventObserver {
             return nil
         }
         if client == nil || clientToken != settings.discordToken {
+            if let old = client {
+                Task {
+                    await old.setOnTokenRejected(nil)
+                    await old.clear()
+                    await old.close()
+                }
+            }
             client = makeClient(settings.discordToken)
             clientToken = settings.discordToken
         }
@@ -374,6 +398,7 @@ final class DiscordPresenceObserver: PlaybackEventObserver {
     private var publishedPositionMs: Int64 = 0
     private var publishedAt: Date?
     private var publishedSpeed: Double = 1
+    private var publishTask: Task<Void, Never>?
 
     private func clearRejectedToken(_ token: String) {
         guard settings.discordToken == token else { return }
@@ -403,7 +428,10 @@ final class DiscordPresenceObserver: PlaybackEventObserver {
         publishedAt = isPlaying ? Date() : nil
         let rate = Double(speed())
         publishedSpeed = rate
-        Task { [weak self] in
+        let previousTask = publishTask
+        publishTask = Task { [weak self] in
+            // Serialize presence calls so rapid play/pause or skips cannot finish out of order.
+            _ = await previousTask?.value
             // Registered before updateSong so even a 4004 arriving after updateSong returns
             // (or during a later reconnect) clears the stored token.
             await client.setOnTokenRejected { [weak self] in
@@ -439,7 +467,13 @@ final class DiscordPresenceObserver: PlaybackEventObserver {
         // Cheap on every tick: only a card that isn't up for this track under this token, whose
         // quality line has changed since it went out, or whose playhead has moved somewhere the
         // card doesn't put it, is sent.
-        guard isPlaying, settings.discordRpcEnabled, !settings.discordToken.isEmpty,
+        guard settings.discordRpcEnabled, !settings.discordToken.isEmpty else {
+            publishedKey = nil
+            publishedLine = nil
+            _ = activeClient()
+            return
+        }
+        guard isPlaying,
               publishedKey != "\(settings.discordToken)\u{1F}\(song.videoId)"
                 || publishedLine != qualityLine(for: song)
                 || playheadLeftTheCard(positionMs: positionMs) else { return }
@@ -538,7 +572,7 @@ final class YouTubeHistoryObserver: PlaybackEventObserver {
     }
 
     func playback(didChangePlaying isPlaying: Bool, song: Song, positionMs: Int64, durationMs: Int64) {
-        guard isPlaying, let videoId = current, videoId == song.videoId else { return }
+        guard isPlaying, let videoId = current, videoId == song.videoId || song.videoId == swappedVideoId else { return }
         let tracker = self.tracker
         Task { await tracker.onPlaying(videoId) }
     }
@@ -813,7 +847,7 @@ final class WidgetSnapshotObserver: PlaybackEventObserver {
                 guard let raw = item.artworkURL, let url = URL(string: raw),
                       let image = await ArtworkImageCache.shared.image(for: url),
                       let data = image.jpegData(compressionQuality: 0.85) else { continue }
-                let fileName = "recent_art_\(item.id).jpg"
+                let fileName = Self.recentArtworkFileName(for: item.id)
                 let dest = container.appending(path: fileName)
                 guard (try? data.write(to: dest, options: .atomic)) != nil else { continue }
                 await MainActor.run {
@@ -870,6 +904,13 @@ final class WidgetSnapshotObserver: PlaybackEventObserver {
         }
     }
 
+    /// Produces a filesystem-safe filename for any track key (including SMB/WebDAV IDs with `/` or `:`).
+    nonisolated private static func recentArtworkFileName(for videoId: String) -> String {
+        let digest = SHA256.hash(data: Data(videoId.utf8))
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        return "recent_art_\(hex).jpg"
+    }
+
     /// Copies the cover and extracted dominant colors into the App Group, then updates the snapshot.
     private func saveArtwork(_ raw: String?, videoId: String) {
         lastArtworkURL = raw
@@ -879,7 +920,7 @@ final class WidgetSnapshotObserver: PlaybackEventObserver {
             guard let image = await ArtworkImageCache.shared.image(for: url),
                   let data = image.jpegData(compressionQuality: 0.85) else { return }
             let colors = Self.extractColors(from: image)
-            let recentName = "recent_art_\(videoId).jpg"
+            let recentName = Self.recentArtworkFileName(for: videoId)
             let recentFile = container.appending(path: recentName)
             _ = try? data.write(to: recentFile, options: .atomic)
             // Checked before the primary file is touched: after a quick skip an older cover can arrive
