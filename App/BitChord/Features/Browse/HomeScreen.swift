@@ -211,49 +211,32 @@ struct HomeScreen: View {
         Task { await feed.select(chip, catalog: catalog, listener: listener, signedIn: signedIn) }
     }
 
+    private var homeActions: some View {
+        HStack(spacing: 0) {
+            Button(L10n.customizeHome, systemImage: "slider.horizontal.3") {
+                customizing = true
+            }
+            .accessibilityIdentifier("home.customize")
+            if holidayActive {
+                Button("Snow", systemImage: "snowflake") {
+                    withAnimation(.easeInOut(duration: 0.25)) { snowfall.toggle() }
+                }
+                .foregroundStyle(!reduceMotion && snowfall ? Color.cyan : Color.primary)
+                .disabled(reduceMotion)
+                .accessibilityAddTraits(!reduceMotion && snowfall ? .isSelected : [])
+                .accessibilityValue(reduceMotion ? "Unavailable with Reduce Motion" : (snowfall ? "On" : "Off"))
+                .accessibilityIdentifier("home.holidaySnow")
+            }
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(HomeActionStyle())
+        // Align the visible circle with the shelves, not the wider tap target.
+        .padding(.horizontal, BrowseMetrics.gutter - 5)
+    }
+
     private func shelfList(_ shelves: [HomeShelf], width: CGFloat) -> some View {
         LazyVStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Button {
-                    customizing = true
-                } label: {
-                    Label(L10n.customizeHome, systemImage: "slider.horizontal.3")
-                        .font(.subheadline)
-                }
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("home.customize")
-                if holidayActive {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.25)) { snowfall.toggle() }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "snowflake")
-                            Text(reduceMotion ? "Snow (Off)" : "Snow")
-                        }
-                        .font(.subheadline)
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(!reduceMotion && snowfall ? .cyan : .red)
-                    .disabled(reduceMotion)
-                    .accessibilityAddTraits(!reduceMotion && snowfall ? .isSelected : [])
-                    .accessibilityValue(reduceMotion ? "Unavailable with Reduce Motion" : "")
-                    .accessibilityIdentifier("home.holidaySnow")
-
-                    Button {
-                        model.router.select(.search)
-                        model.router.paths[.search] = []
-                        model.router.pendingSearch = AppRouter.PendingSearch(query: "Christmas hits", play: false)
-                    } label: {
-                        Label("Christmas", systemImage: "music.note.list")
-                            .font(.subheadline)
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(.red)
-                    .accessibilityIdentifier("home.holidayChristmas")
-                }
-            }
-            .padding(.horizontal, BrowseMetrics.gutter)
-            .padding(.vertical, 8)
+            homeActions
             if shelves.isEmpty && !feed.loadingMore {
                 BrowseMessage(message: L10n.noResults)
                 if feed.continuation != nil {
@@ -381,6 +364,31 @@ struct SignInBanner: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { onSignIn() }
         .accessibilityIdentifier("home.signInBanner")
+    }
+}
+
+/// The material stays small; the whole 44-point square responds to taps.
+private struct HomeActionStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func makeBody(configuration: Configuration) -> some View {
+        let icon = configuration.label
+            .font(.system(size: 16, weight: .semibold))
+            .frame(width: 34, height: 34)
+        return Group {
+            if reduceTransparency {
+                icon.background(Color(uiColor: .secondarySystemBackground), in: Circle())
+            } else if #available(iOS 26.0, *) {
+                icon.glassEffect(.regular.interactive(), in: Circle())
+            } else {
+                icon.background(.ultraThinMaterial, in: Circle())
+                    .overlay(Circle().strokeBorder(.primary.opacity(0.12), lineWidth: 0.5))
+            }
+        }
+        .opacity(isEnabled ? (configuration.isPressed ? 0.65 : 1) : 0.4)
+        .frame(width: 44, height: 44)
+        .contentShape(Rectangle())
     }
 }
 
