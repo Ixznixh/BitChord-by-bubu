@@ -685,6 +685,7 @@ final class PlaybackDeck: TransitionDeck {
             seek(to: 0)
         }
         startPlayer()
+        scheduleUnexpectedPauseRecovery(recheckAfterStart: true)
     }
 
     /// Starts this paused, prerolled deck from where it stands so that it is heard at the moment
@@ -830,6 +831,7 @@ final class PlaybackDeck: TransitionDeck {
         guard entry === current, isHeldForBytes else { return }
         stopHolding()
         startPlayer()
+        scheduleUnexpectedPauseRecovery(recheckAfterStart: true)
     }
 
     private func holdIfRunningOut() {
@@ -844,6 +846,7 @@ final class PlaybackDeck: TransitionDeck {
         PlaybackLog.info("\(entry.item.id): more has arrived [\(entry.loadedDescription)]; playing on from \(String(format: "%.1f", position))s", about: entry.item.trackID)
         stopHolding()
         startPlayer()
+        scheduleUnexpectedPauseRecovery(recheckAfterStart: true)
     }
 
     private func stopHolding() {

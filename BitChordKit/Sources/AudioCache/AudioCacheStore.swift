@@ -596,6 +596,13 @@ actor AudioCacheStore {
             throw AudioCacheError.unexpectedEndOfStream(key: key, position: position)
         }
         let target = min(length, max(wantEnd, position + 1))
+        if let run = availableRuns(key).first(where: { $0.lowerBound <= position && position < $0.upperBound }),
+           let head = readFromDisk(key, at: position, length: min(target, run.upperBound) - position, touch: true) {
+            let (stream, continuation) = AsyncThrowingStream<Data, Error>.makeStream()
+            continuation.yield(head)
+            continuation.finish()
+            return Subscription(fetchID: -1, subscriberID: -1, stream: stream)
+        }
         let live = fetches.values.filter { $0.key == key && !$0.finished }
 
         if let joinable = live.first(where: {
@@ -605,6 +612,30 @@ actor AudioCacheStore {
             let desiredStop = exact ? target : Self.plannedStop(start: joinable.start, target: target, length: length)
             joinable.stopAt = max(joinable.stopAt, min(joinable.requestEnd, desiredStop))
             return addSubscriber(to: joinable, at: position, wantEnd: target)
+        }
+        // Catch up a late joiner (e.g. two callers waking from a transient-drop retry skew) off
+        // bytes an in-flight persisted fetch already wrote to disk before committing its fragment.
+        if let trailing = live.first(where: {
+            !$0.cancelled && $0.persist && $0.generation == entry.generation
+                && $0.fragmentStart <= position && position < $0.position
+        }) {
+            let catchUpEnd = min(target, trailing.position)
+            if let head = readFromDisk(key, at: position, length: catchUpEnd - position, touch: false) {
+                if catchUpEnd >= target || trailing.position >= trailing.requestEnd {
+                    let (stream, continuation) = AsyncThrowingStream<Data, Error>.makeStream()
+                    continuation.yield(head)
+                    continuation.finish()
+                    return Subscription(fetchID: trailing.id, subscriberID: -1, stream: stream)
+                }
+                let desiredStop = exact ? target : Self.plannedStop(start: trailing.start, target: target, length: length)
+                trailing.stopAt = max(trailing.stopAt, min(trailing.requestEnd, desiredStop))
+                nextID += 1
+                let id = nextID
+                let (stream, continuation) = AsyncThrowingStream<Data, Error>.makeStream()
+                continuation.yield(head)
+                trailing.subscribers[id] = Subscriber(position: trailing.position, wantEnd: target, continuation: continuation)
+                return Subscription(fetchID: trailing.id, subscriberID: id, stream: stream)
+            }
         }
         let desiredStop = exact ? target : Self.plannedStop(start: position, target: target, length: length)
         guard let source else { throw AudioCacheError.notCached(key) }

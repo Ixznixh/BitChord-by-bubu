@@ -80,7 +80,12 @@ final class EnginePlaybackStateTests: EngineTestCase {
         XCTAssertEqual(h.engine.position, 2.5, accuracy: 0.05)
 
         h.engine.play()
-        await waitUntil("playing from the restored position") { h.engine.isPlaying && h.engine.position > 2.6 }
+        let played = await waitUntil("playing from the restored position") { h.engine.isPlaying && h.engine.position > 2.6 }
+        if !played {
+            let deck = h.engine.deck(h.engine.activeDeckID)
+            let p = deck.player
+            XCTFail("Stuck after paused restore: pos=\(h.engine.position) isPlaying=\(h.engine.isPlaying) wantsToPlay=\(deck.wantsToPlay) rate=\(p.rate) tcs=\(p.timeControlStatus.rawValue) wait=\(p.reasonForWaitingToPlay?.rawValue ?? "nil") pErr=\(String(describing: p.error)) itemStatus=\(deck.current?.playerItem.status.rawValue ?? -1) \(deck.unexpectedPauseDebugSummary)")
+        }
     }
 
     func testSeekMovesThePlayheadAndClampsToTheTrack() async throws {
