@@ -455,7 +455,7 @@ final class PlaybackDeck: TransitionDeck {
             let attempt = self.unexpectedPauseRestarts
             let rate = self.player.defaultRate > 0 ? self.player.defaultRate : 1
             PlaybackLog.info("\(entry.item.id): restarting after unexpected pause at \(String(format: "%.2f", self.position))s (attempt \(attempt)/\(Self.maxUnexpectedPauseRestarts))", about: entry.item.trackID)
-            if attempt == 1 || self.position <= 0.1 {
+            if attempt == 1 {
                 self.startPlayer()
             } else {
                 self.player.pause()

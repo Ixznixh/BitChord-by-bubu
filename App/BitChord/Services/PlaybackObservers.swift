@@ -83,7 +83,7 @@ final class ScrobblingObserver: PlaybackEventObserver {
                         canSendListenBrainz: state.listenBrainzScrobble,
                         listenBrainzGeneration: state.listenBrainzGeneration
                     )
-                case .retryLater:
+                case .retryLater, .rejectedPermanent:
                     await queue.enqueue(
                         PendingScrobble(
                             service: .lastFM,
@@ -95,8 +95,6 @@ final class ScrobblingObserver: PlaybackEventObserver {
                         ),
                         generation: state.lastFMGeneration
                     )
-                case .rejectedPermanent:
-                    break
                 }
             }
         )
@@ -246,7 +244,7 @@ final class ScrobblingObserver: PlaybackEventObserver {
             switch outcome {
             case .sent:
                 await Self.flushPending(queue: queue, gate: gate, session: session, listenBrainz: client)
-            case .retryLater:
+            case .retryLater, .rejectedPermanent:
                 await queue.enqueue(
                     PendingScrobble(
                         service: .listenBrainz,
@@ -258,8 +256,6 @@ final class ScrobblingObserver: PlaybackEventObserver {
                     ),
                     generation: state.listenBrainzGeneration
                 )
-            case .rejectedPermanent:
-                break
             }
         }
     }

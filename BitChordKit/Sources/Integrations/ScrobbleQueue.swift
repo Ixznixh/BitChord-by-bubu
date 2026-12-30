@@ -158,8 +158,8 @@ public actor ScrobbleQueue {
                 )
                 if outcome == .retryLater { listenBrainzBlocked = true }
             }
-            if outcome == .sent || outcome == .rejectedPermanent {
-                if outcome == .sent { sentCount += 1 }
+            if outcome == .sent {
+                sentCount += 1
                 let generation = item.service == .lastFM ? lastFMGeneration : listenBrainzGeneration
                 if generation == accountGenerations[item.service, default: 0],
                    let index = entries.firstIndex(of: item) {
