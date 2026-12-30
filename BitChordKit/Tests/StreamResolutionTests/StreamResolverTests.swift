@@ -319,9 +319,11 @@ final class StreamResolverTests: XCTestCase {
         )
         let probeCalls = Counter()
         let visionCalls = Counter()
-        let enteredWaitOut = DispatchSemaphore(value: 0)
-        let releaseWarmUp = DispatchSemaphore(value: 0)
-        defer { releaseWarmUp.signal() }
+        let enteredWaitOut = expectation(description: "first walk entered waitOut after offline exhaustion")
+        let releaseWarmUp = expectation(description: "second caller reached the in-flight lookup")
+        let resolveCalls = Counter()
+        let probeGate = DispatchSemaphore(value: 0)
+        defer { probeGate.signal() }
         let server = StreamStubServer { request in
             let url = request.url
             if url.isGoogleVideo {
@@ -329,8 +331,8 @@ final class StreamResolverTests: XCTestCase {
                 if attempt == 1 {
                     return StreamStubResponse(status: 403, headers: ["Content-Type": "text/plain"])
                 }
-                enteredWaitOut.signal()
-                XCTAssertEqual(releaseWarmUp.wait(timeout: .now() + 15), .success, "waitOut probe should wait for second caller")
+                enteredWaitOut.fulfill()
+                XCTAssertEqual(probeGate.wait(timeout: .now() + 15), .success, "waitOut probe should wait for second caller")
                 return .audio(bytes: 64 * 1024)
             }
             if url.path == "/youtubei/v1/player" {
@@ -351,6 +353,12 @@ final class StreamResolverTests: XCTestCase {
         var configuration = StreamResolver.Configuration()
         configuration.catalog = [embedded, .visionOS]
         configuration.probeTimeout = 4
+        // The resolver reads this once per caller on its actor, immediately before the
+        // cache and in-flight checks. The first probe stays gated until both have arrived.
+        configuration.preferDolby = {
+            if resolveCalls.next() == 2 { releaseWarmUp.fulfill() }
+            return false
+        }
         let clock = StreamTestClock()
         let resolver = StreamResolver(
             session: server.session,
@@ -361,11 +369,11 @@ final class StreamResolverTests: XCTestCase {
         )
 
         let first = Task { try await resolver.resolve(self.video) }
-        XCTAssertEqual(enteredWaitOut.wait(timeout: .now() + 15), .success, "first walk should enter waitOut after offline exhaustion")
+        await fulfillment(of: [enteredWaitOut], timeout: 15)
 
         let second = Task { try await resolver.resolve(self.video) }
-        try await Task.sleep(nanoseconds: 100_000_000)
-        releaseWarmUp.signal()
+        await fulfillment(of: [releaseWarmUp], timeout: 15)
+        probeGate.signal()
 
         let firstStream = try await first.value
         let secondStream = try await second.value
