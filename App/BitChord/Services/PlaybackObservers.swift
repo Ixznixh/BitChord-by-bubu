@@ -713,9 +713,6 @@ final class WidgetSnapshotObserver: PlaybackEventObserver {
                 lastWritten = preserved
                 reload()
             }
-            #if canImport(ActivityKit) && os(iOS)
-            if reloadsWidgets { LiveActivityCoordinator.shared.endAll() }
-            #endif
             return
         }
         updateRecentItems(with: snapshot)
@@ -730,19 +727,6 @@ final class WidgetSnapshotObserver: PlaybackEventObserver {
         let changedVisibly = lastWritten.map { !$0.sameFace(as: snapshot) } ?? true
         lastWritten = snapshot
         if changedVisibly { reload(immediate: true) }
-        #if canImport(ActivityKit) && os(iOS)
-        if reloadsWidgets {
-            LiveActivityCoordinator.shared.sync(
-                videoId: snapshot.videoId,
-                title: snapshot.title,
-                artist: snapshot.artist,
-                isPlaying: snapshot.isPlaying,
-                positionSeconds: Double(snapshot.positionMs) / 1_000,
-                durationSeconds: Double(snapshot.durationMs) / 1_000,
-                smartDJActive: player.queue.smartDJEnabled
-            )
-        }
-        #endif
     }
 
     /// Seeds the widget from genuine `ReplayListeningStats` track history when the shared widget
