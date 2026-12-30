@@ -24,6 +24,16 @@ final class SignInResumeTests: XCTestCase {
         }
     }
 
+    func testDismissingDiscordDetachesThePreviousScreenCallback() {
+        let controller = DiscordLoginWebController(dataStore: .nonPersistent())
+        controller.onTokenCaptured = { _ in XCTFail("a dismissed sheet cannot save a login") }
+        controller.tearDown()
+        XCTAssertNil(controller.onTokenCaptured)
+        controller.resume()
+        XCTAssertNil(controller.onTokenCaptured, "a returning sheet installs its own callback")
+        controller.tearDown()
+    }
+
     func testUncoveringTheGoogleSignInOpensTheInterruptedPageAsAGet() async throws {
         let controller = YouTubeLoginWebController(mode: .signIn, dataStore: .nonPersistent())
         let session = GoogleSignInModel(controller: controller)
@@ -53,7 +63,12 @@ final class SignInResumeTests: XCTestCase {
         let step = server.baseURL.appendingPathComponent("step")
         webView.navigationDelegate = recorder
 
-        let host = accountHostAndLayOut(screen().accountTestEnvironment(makeAccountTestApp()), file: file, line: line)
+        // A hosting controller doesn't retain its window. Letting the window go here can
+        // trigger onDisappear/stopLoading before WebKit reports the first navigation.
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let host = accountHostAndLayOut(screen().accountTestEnvironment(makeAccountTestApp()), in: window, file: file, line: line)
+        XCTAssertTrue(webView.window === window, file: file, line: line)
         webView.load(URLRequest(url: step))
         await settle(timeout: 90) { recorder.actions.count == 1 && webView.isLoading }
         XCTAssertEqual(recorder.actions.map(\.url), [Optional(step)], "the page is mid-load", file: file, line: line)

@@ -75,6 +75,8 @@ final class DiscordLoginWebController: NSObject, WKNavigationDelegate {
     @ObservationIgnored var onTokenCaptured: ((String) -> Void)?
     @ObservationIgnored private var attempts = 0
     @ObservationIgnored private var reading = false
+    @ObservationIgnored private var retryTask: Task<Void, Never>?
+    @ObservationIgnored private var loginGeneration = 0
     @ObservationIgnored private var started = false
     @ObservationIgnored private var loadWasInterrupted = false
     /// Where the interrupted load was heading (or the route the SPA had pushed), so ``resume()`` can open it.
@@ -112,20 +114,25 @@ final class DiscordLoginWebController: NSObject, WKNavigationDelegate {
     }
 
     private func urlChanged(_ url: URL?) {
+        guard !isTornDown, url == webView.url else { return }
         if DiscordLogin.isSignedIn(url) { harvestToken() }
     }
 
     /// Reads the token, retrying while the client is still booting (the key isn't written yet).
     func harvestToken() {
-        guard !captured, !reading else { return }
+        guard !isTornDown, !captured, !reading else { return }
         guard attempts < DiscordLogin.maxTokenAttempts else {
             DebugLog.w("Discord", "no token in localStorage after \(attempts) tries")
             return
         }
         attempts += 1
         reading = true
+        let generation = loginGeneration
         webView.evaluateJavaScript(DiscordLogin.tokenScript) { [weak self] result, _ in
-            Task { @MainActor in self?.didRead(result) }
+            Task { @MainActor in
+                guard let self, !self.isTornDown, self.loginGeneration == generation else { return }
+                self.didRead(result)
+            }
         }
     }
 
@@ -133,9 +140,11 @@ final class DiscordLoginWebController: NSObject, WKNavigationDelegate {
         reading = false
         guard !captured else { return }
         guard let token = DiscordLogin.token(fromScriptResult: result) else {
-            Task {
+            retryTask?.cancel()
+            retryTask = Task { [weak self] in
                 try? await Task.sleep(for: DiscordLogin.tokenRetry)
-                harvestToken()
+                guard !Task.isCancelled else { return }
+                self?.harvestToken()
             }
             return
         }
@@ -158,6 +167,12 @@ final class DiscordLoginWebController: NSObject, WKNavigationDelegate {
             interruptedURL = inFlightURL ?? webView.url
         }
         isTornDown = true
+        // Invalidate pending WebKit callbacks even if the same sheet is uncovered again.
+        loginGeneration += 1
+        retryTask?.cancel()
+        retryTask = nil
+        reading = false
+        onTokenCaptured = nil
         webView.pauseAllMediaPlayback()
         webView.setAllMediaPlaybackSuspended(true)
         webView.stopLoading()

@@ -101,9 +101,9 @@ extension View {
 @MainActor
 @discardableResult
 func accountHostAndLayOut<V: View>(_ view: V, size: CGSize = CGSize(width: 393, height: 852), settle: TimeInterval = 0.4,
-                                   file: StaticString = #filePath, line: UInt = #line) -> UIHostingController<V> {
+                                   in retainedWindow: UIWindow? = nil, file: StaticString = #filePath, line: UInt = #line) -> UIHostingController<V> {
     let host = UIHostingController(rootView: view)
-    let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+    let window = retainedWindow ?? UIWindow(frame: CGRect(origin: .zero, size: size))
     window.rootViewController = host
     window.makeKeyAndVisible()
     host.view.frame = window.bounds
