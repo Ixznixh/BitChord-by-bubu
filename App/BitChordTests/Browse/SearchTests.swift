@@ -131,6 +131,27 @@ final class SearchTests: XCTestCase {
         await waitUntil("results") { search.results?.value != nil }
     }
 
+    func testTypeaheadInFlightAtSubmitIsCancelledAndDiscarded() async {
+        let catalog = ScriptedCatalog()
+        let gate = AsyncGate()
+        let answered = expectation(description: "the delayed typeahead answered")
+        catalog.typeaheadAnswer = { _ in
+            await gate.wait()
+            XCTAssertTrue(Task.isCancelled)
+            answered.fulfill()
+            return .init(rows: [track("stale")], continuation: nil)
+        }
+        catalog.searchAnswer = { _, _ in .init(rows: [track("result")], continuation: nil) }
+        let search = model(catalog)
+        search.onQueryChange("blur")
+        await waitUntil("typeahead started") { catalog.calls.contains("typeahead:blur") }
+        search.submit()
+        await gate.open()
+        await fulfillment(of: [answered], timeout: 5)
+        await waitUntil("submitted results") { search.results?.value != nil }
+        XCTAssertTrue(search.typeahead.isEmpty)
+    }
+
     func testCompletionsForTextThatWasTypedPastAreDropped() async throws {
         let catalog = ScriptedCatalog()
         catalog.suggestionsAnswer = { input in

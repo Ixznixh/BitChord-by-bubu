@@ -135,6 +135,8 @@ final class SearchModel {
     // MARK: - Searching
 
     private func runSearch() {
+        suggestTask?.cancel()
+        typeaheadTask?.cancel()
         let query = self.query
         guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             newestRequestId += 1
@@ -239,17 +241,9 @@ final class SearchModel {
         }
         typeaheadTask = Task {
             try? await Task.sleep(for: typeaheadDelay)
-            guard !Task.isCancelled else { return }
-            if searchSubmitted {
-                typeahead = []
-                return
-            }
+            guard !Task.isCancelled, stillWanted(input) else { return }
             let page = try? await catalog.searchTypeahead(input: input)
-            guard !Task.isCancelled else { return }
-            guard query == input else {
-                typeahead = []
-                return
-            }
+            guard !Task.isCancelled, stillWanted(input) else { return }
             typeahead = Array((page?.rows ?? []).prefix(Self.typeaheadMaxResults))
         }
     }

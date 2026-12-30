@@ -72,23 +72,22 @@ enum ShelfLocalization {
             if matches(trimmed, "Single", "Đĩa đơn", "シングル") { return L10n.shelfSingle }
             if matches(trimmed, "Chart", "Bảng xếp hạng", "チャート") { return L10n.shelfChart }
             if matches(trimmed, "Playlist", "Danh sách phát", "再生リスト") { return L10n.playlist }
-            if [" views", " view", " lượt xem", " 回視聴", "回視聴"].contains(where: lower.hasSuffix) {
-                return tally(trimmed, fallback: part, format: L10n.cardViewsFormat)
+            if let unit = [" views", " view", " lượt xem", "回視聴"].first(where: lower.hasSuffix) {
+                return tally(trimmed, unit: unit, fallback: part, format: L10n.cardViewsFormat)
             }
-            if [" plays", " play", " lượt phát", " 回再生", "回再生"].contains(where: lower.hasSuffix) {
-                return tally(trimmed, fallback: part, format: L10n.cardPlaysFormat)
+            if let unit = [" plays", " play", " lượt phát", "回再生"].first(where: lower.hasSuffix) {
+                return tally(trimmed, unit: unit, fallback: part, format: L10n.cardPlaysFormat)
             }
-            if [" songs", " song", " bài hát", " 曲", "曲"].contains(where: lower.hasSuffix) {
-                return tally(trimmed, fallback: part, format: L10n.cardSongsFormat)
+            if let unit = [" songs", " song", " bài hát", "曲"].first(where: lower.hasSuffix) {
+                return tally(trimmed, unit: unit, fallback: part, format: L10n.cardSongsFormat)
             }
             return part
         }.joined(separator: delimiter)
     }
 
-    /// Kotlin's `substringBeforeLast(' ', "")`: the count ahead of the unit, when there is one.
-    private static func tally(_ text: String, fallback: String, format: (String) -> String) -> String {
-        guard let space = text.lastIndex(of: " ") else { return fallback }
-        let count = text[..<space].trimmingCharacters(in: .whitespaces)
+    /// Units can contain spaces or follow the number directly (e.g. 12曲).
+    private static func tally(_ text: String, unit: String, fallback: String, format: (String) -> String) -> String {
+        let count = text.dropLast(unit.count).trimmingCharacters(in: .whitespaces)
         return count.contains(where: \.isNumber) ? format(count) : fallback
     }
 }

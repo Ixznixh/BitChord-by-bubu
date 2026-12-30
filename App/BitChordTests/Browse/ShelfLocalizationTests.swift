@@ -25,6 +25,10 @@ final class ShelfLocalizationTests: XCTestCase {
         XCTAssertEqual(ShelfLocalization.cardSubtitle("Single • IU"), "\(L10n.shelfSingle) • IU")
         XCTAssertEqual(ShelfLocalization.cardSubtitle("Daft Punk • 1.2M plays"), "Daft Punk • \(L10n.cardPlaysFormat("1.2M"))")
         XCTAssertEqual(ShelfLocalization.cardSubtitle("Playlist • 35 songs"), "\(L10n.playlist) • \(L10n.cardSongsFormat("35"))")
+        XCTAssertEqual(ShelfLocalization.cardSubtitle("12曲"), L10n.cardSongsFormat("12"))
+        XCTAssertEqual(ShelfLocalization.cardSubtitle("3万回視聴"), L10n.cardViewsFormat("3万"))
+        XCTAssertEqual(ShelfLocalization.cardSubtitle("24 回再生"), L10n.cardPlaysFormat("24"))
+        XCTAssertEqual(ShelfLocalization.cardSubtitle("32 lượt xem"), L10n.cardViewsFormat("32"))
         XCTAssertEqual(ShelfLocalization.cardSubtitle("Artist • many views"), "Artist • many views", "no number, no rewrite")
         XCTAssertEqual(ShelfLocalization.cardSubtitle(""), "")
     }
