@@ -2,6 +2,7 @@ import BitChordCore
 import InnerTube
 import PlaybackQueue
 import SwiftUI
+import UIKit
 import XCTest
 @testable import BitChord
 
@@ -191,6 +192,42 @@ final class HomeFeedTests: XCTestCase {
         await refresh.value
         XCTAssertEqual(feed.state.value?.map(\.title), ["Round 2"])
         XCTAssertFalse(feed.refreshing)
+    }
+
+    func testRefreshDiscardsTheOldContinuationEvenIfItArrivesLast() async {
+        let catalog = ScriptedCatalog()
+        let gate = AsyncGate()
+        catalog.homeAnswer = { HomeFeed(shelves: [shelf("Before", ["a"])], continuation: "old") }
+        catalog.moreAnswer = { _ in
+            await gate.wait()
+            return HomeFeed(shelves: [shelf("Stale page", ["b"])], continuation: "stale")
+        }
+        let feed = HomeFeedModel(supplementIds: [])
+        await feed.load(catalog, listener: nil, signedIn: false)
+        let oldPage = Task { await feed.loadMore(catalog) }
+        await waitUntil("old continuation started") { catalog.calls.contains("more:old") }
+        catalog.homeAnswer = { HomeFeed(shelves: [shelf("After", ["c"])], continuation: "fresh") }
+        await feed.refresh(catalog, listener: nil, signedIn: false)
+        await gate.open()
+        await oldPage.value
+        XCTAssertEqual(feed.state.value?.map(\.title), ["After"])
+        XCTAssertEqual(feed.continuation, "fresh")
+        XCTAssertFalse(feed.loadingMore)
+    }
+
+    func testRefreshPreservesRecentsOnFailureButNotOnExplicitlyEmptyHistory() async {
+        let catalog = ScriptedCatalog()
+        catalog.homeAnswer = { HomeFeed(shelves: [shelf("Picks", ["a"])], continuation: nil) }
+        catalog.recentAnswer = { shelf("Recents", ["r"]) }
+        let feed = HomeFeedModel(supplementIds: [])
+        await feed.load(catalog, listener: "A", signedIn: true)
+        catalog.homeAnswer = { HomeFeed(shelves: [shelf("Fresh", ["b"])], continuation: nil) }
+        catalog.recentAnswer = { throw URLError(.timedOut) }
+        await feed.refresh(catalog, listener: "A", signedIn: true)
+        XCTAssertEqual(feed.state.value?.map(\.title), ["Recents", "Fresh"])
+        catalog.recentAnswer = { nil }
+        await feed.refresh(catalog, listener: "A", signedIn: true)
+        XCTAssertEqual(feed.state.value?.map(\.title), ["Fresh"])
     }
 
     func testARefreshFinishesWhenTheTaskThatAskedForItIsCancelled() async throws {
@@ -396,6 +433,34 @@ final class HomeFeedTests: XCTestCase {
     }
 
     // MARK: - Rendering
+
+    func testHomeActionsStayOneCompactRowAtAccessibilityTextSizes() {
+        for holiday in [false, true] {
+            let actions = HomeActions(holidayActive: holiday, snowfall: .constant(holiday), customize: {})
+                .environment(\.dynamicTypeSize, .accessibility5)
+                .environment(\.colorScheme, .dark)
+            let host = UIHostingController(rootView: actions)
+            host.safeAreaRegions = []
+            let size = host.sizeThatFits(in: CGSize(width: 320, height: 200))
+            XCTAssertEqual(size.width, holiday ? 88 : 44, accuracy: 0.5)
+            XCTAssertEqual(size.height, 44, accuracy: 0.5)
+            if holiday {
+                let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 112, height: 68))
+                window.rootViewController = host
+                host.view.backgroundColor = .black
+                window.isHidden = false
+                defer { window.isHidden = true }
+                window.layoutIfNeeded()
+                let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+                }
+                let attachment = XCTAttachment(image: image)
+                attachment.name = "HomeActions"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+        }
+    }
 
     func testHomeRendersItsShelvesFromAStubbedInnerTube() async throws {
         let app = makeBrowseTestApp()

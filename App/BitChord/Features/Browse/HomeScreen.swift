@@ -211,32 +211,11 @@ struct HomeScreen: View {
         Task { await feed.select(chip, catalog: catalog, listener: listener, signedIn: signedIn) }
     }
 
-    private var homeActions: some View {
-        HStack(spacing: 0) {
-            Button(L10n.customizeHome, systemImage: "slider.horizontal.3") {
-                customizing = true
-            }
-            .accessibilityIdentifier("home.customize")
-            if holidayActive {
-                Button("Snow", systemImage: "snowflake") {
-                    withAnimation(.easeInOut(duration: 0.25)) { snowfall.toggle() }
-                }
-                .foregroundStyle(!reduceMotion && snowfall ? Color.cyan : Color.primary)
-                .disabled(reduceMotion)
-                .accessibilityAddTraits(!reduceMotion && snowfall ? .isSelected : [])
-                .accessibilityValue(reduceMotion ? "Unavailable with Reduce Motion" : (snowfall ? "On" : "Off"))
-                .accessibilityIdentifier("home.holidaySnow")
-            }
-        }
-        .labelStyle(.iconOnly)
-        .buttonStyle(HomeActionStyle())
-        // Align the visible circle with the shelves, not the wider tap target.
-        .padding(.horizontal, BrowseMetrics.gutter - 5)
-    }
-
     private func shelfList(_ shelves: [HomeShelf], width: CGFloat) -> some View {
         LazyVStack(alignment: .leading, spacing: 0) {
-            homeActions
+            HomeActions(holidayActive: holidayActive, snowfall: $snowfall) { customizing = true }
+                // Align the visible circle with the shelves, not the wider tap target.
+                .padding(.horizontal, BrowseMetrics.gutter - 5)
             if shelves.isEmpty && !feed.loadingMore {
                 BrowseMessage(message: L10n.noResults)
                 if feed.continuation != nil {
@@ -263,6 +242,9 @@ struct HomeScreen: View {
             if feed.loadingMore {
                 ShelfCardsSkeleton()
             }
+        }
+        .onChange(of: feed.refreshing) { _, refreshing in
+            if !refreshing { loadMoreIfNearEnd() }
         }
         .onChange(of: feed.loadingMore) { _, busy in
             // A page that settled with the tail still on screen asks for the next one straight
@@ -303,7 +285,7 @@ struct HomeScreen: View {
     /// HomeScreen.kt's paging check: nothing in flight (a continuation page or a first-page
     /// request), a page left to ask for, and one of the last three shelves on screen.
     private func loadMoreIfNearEnd() {
-        guard !feed.loadingMore, feed.continuation != nil, let shelves = feed.state.value else { return }
+        guard !feed.refreshing, !feed.loadingMore, feed.continuation != nil, let shelves = feed.state.value else { return }
         guard visibleShelves(shelves).suffix(3).contains(where: { onScreen.contains($0.feedKey) }) else { return }
         let catalog = model.repository
         Task { await feed.loadMore(catalog) }
@@ -364,6 +346,32 @@ struct SignInBanner: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { onSignIn() }
         .accessibilityIdentifier("home.signInBanner")
+    }
+}
+
+struct HomeActions: View {
+    let holidayActive: Bool
+    @Binding var snowfall: Bool
+    let customize: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button(L10n.customizeHome, systemImage: "slider.horizontal.3", action: customize)
+                .accessibilityIdentifier("home.customize")
+            if holidayActive {
+                Button("Snow", systemImage: "snowflake") {
+                    withAnimation(.easeInOut(duration: 0.25)) { snowfall.toggle() }
+                }
+                .foregroundStyle(!reduceMotion && snowfall ? Color.cyan : Color.primary)
+                .disabled(reduceMotion)
+                .accessibilityAddTraits(!reduceMotion && snowfall ? .isSelected : [])
+                .accessibilityValue(reduceMotion ? "Unavailable with Reduce Motion" : (snowfall ? L10n.enabled : L10n.off))
+                .accessibilityIdentifier("home.holidaySnow")
+            }
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(HomeActionStyle())
     }
 }
 

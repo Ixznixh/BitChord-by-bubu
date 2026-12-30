@@ -149,31 +149,48 @@ final class HomeFeedModel {
     }
 
     private func fetchRefresh(_ catalog: BrowseCatalog, listener: String?, signedIn: Bool) async {
+        guard loadedFor == .some(listener), !refreshing else { return }
         if let selectedChip {
             await select(selectedChip, catalog: catalog, listener: listener, signedIn: signedIn)
             return
         }
-        guard !refreshing else { return }
-        refreshing = true
-        defer { refreshing = false }
+        guard let previous = state.value else {
+            await load(catalog, listener: listener, signedIn: signedIn)
+            return
+        }
+        // A refresh owns a new page. Old continuations, supplements and their defers must
+        // neither append to it nor clear the next listener's loading flags.
+        generation += 1
         let mine = generation
-        async let recentFetch: HomeShelf?? = signedIn ? (try? await catalog.homeRecentlyPlayed()) : nil
-        if let feed = try? await catalog.home(), generation == mine, loadedFor == .some(listener) {
+        pagingMore = false
+        pendingShelves = 0
+        recentlyPlayedLoading = false
+        refreshing = true
+        defer { if generation == mine { refreshing = false } }
+
+        async let core = try? await catalog.home()
+        let recent: HomeShelf?
+        do {
+            recent = signedIn ? try await catalog.homeRecentlyPlayed() : nil
+        } catch {
+            // A transient failure is not the same as a successful, empty history.
+            recent = previous.first(where: HomeShelfLayout.isRecents)
+        }
+        let feed = await core
+        guard generation == mine else { return }
+        if let feed, !feed.shelves.isEmpty {
             chips = feed.chips ?? []
             continuation = feed.continuation
             seenTitles.removeAll()
-            let shelves = feed.shelves.filter { seenTitles.insert($0.feedKey).inserted }
-            if !shelves.isEmpty { state = .success(shelves) }
+            state = .success(feed.shelves.filter { seenTitles.insert($0.feedKey).inserted })
         }
-        if let recentAnswer = await recentFetch, let recent = recentAnswer, generation == mine, loadedFor == .some(listener) {
-            publish([recent], prepend: true)
-        }
+        if let recent { publish([recent], prepend: true) }
     }
 
     /// The next page, as the list nears its end. A no-op while a page is in flight, once the feed
     /// is exhausted, or before the first page landed — `continuation` covers all three.
     func loadMore(_ catalog: BrowseCatalog) async {
-        guard let token = continuation, !pagingMore else { return }
+        guard let token = continuation, !pagingMore, !refreshing else { return }
         let mine = generation
         pagingMore = true
         defer { if generation == mine { pagingMore = false } }
