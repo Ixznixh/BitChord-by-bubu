@@ -198,7 +198,8 @@ actor AudioCacheReadAhead {
             }
             position += length
         }
-        return !sawUncommitted || await store.isFullyCached(key)
+        if !sawUncommitted { return true }
+        return await store.isFullyCached(key)
     }
 
     /// Pulls `range` of `key` into the cache; only the gaps are fetched. Failures are logged and
