@@ -186,6 +186,11 @@ final class PlaybackDeck: TransitionDeck {
     /// The current entry has stalled since it started (or was last sought): it then waits for
     /// ``resumeBuffer`` rather than ``startBuffer`` before it is started again.
     private var rebuffering = false
+    /// Adaptive buffer thresholds and pressure state based on observed contiguous delivery rate.
+    private var bufferPolicy = StreamingBufferPolicy()
+    var bufferClock: PlaybackClock = ContinuousPlaybackClock()
+    var onBufferPressureChange: ((PlaybackBufferPressure) -> Void)?
+    var bufferPressure: PlaybackBufferPressure { bufferPolicy.pressure }
     /// Where the buffer ended when ``startIfBuffered()`` last started the current entry: it starts it
     /// again only on more than that, so a stream that won't play what it has isn't kicked in a loop.
     private var startedOnBufferEnd: TimeInterval?
@@ -217,6 +222,7 @@ final class PlaybackDeck: TransitionDeck {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self else { return }
+                    self.observeBufferHealth()
                     if self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
                        self.wantsToPlay,
                        let entry = self.current,
@@ -258,6 +264,7 @@ final class PlaybackDeck: TransitionDeck {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                self.observeBufferHealth()
                 self.holdIfRunningOut()
                 handler(self)
             }
@@ -348,10 +355,16 @@ final class PlaybackDeck: TransitionDeck {
         // AVPlayerItem duration cannot masquerade as the real end of the track.
         let reachedEnd = !entry.isStillArriving
             && (entry.duration.map { $0 > 0 && end >= $0 - 0.1 } ?? false)
-        let threshold = rebuffering ? Self.resumeBuffer : Self.startBuffer
+        let targetRate = player.rate > 0 ? player.rate : (player.defaultRate > 0 ? player.defaultRate : 1)
+        observeBufferHealth()
+        let threshold = bufferPolicy.threshold(
+            start: Self.startBuffer,
+            resume: Self.resumeBuffer,
+            rebuffering: rebuffering,
+            rate: Double(targetRate)
+        )
         guard ahead >= threshold || reachedEnd, end > (startedOnBufferEnd ?? -1) else { return }
         startedOnBufferEnd = end
-        let targetRate = player.rate > 0 ? player.rate : (player.defaultRate > 0 ? player.defaultRate : 1)
         // `AVPlayer.preroll(atRate:)` requires rate == 0 and status == .readyToPlay; prime the
         // render graph silently before calling `playImmediately(atRate:)` so the first audio does
         // not play, flush to digital zero, and rewind back to 0.000 s.
@@ -391,9 +404,49 @@ final class PlaybackDeck: TransitionDeck {
     /// A new entry, or a seek: nothing about the last one's stalls and starts carries over.
     private func forgetBuffering() {
         rebuffering = false
+        let previousPressure = bufferPolicy.pressure
+        bufferPolicy = StreamingBufferPolicy()
+        if bufferPolicy.pressure != previousPressure {
+            onBufferPressureChange?(bufferPolicy.pressure)
+        }
         startedOnBufferEnd = nil
         reportedNothingBuffered = false
         resetUnexpectedPauseRecovery()
+    }
+
+    /// Updates delivery-rate pressure for non-HLS, non-local streams without affecting HLS.
+    private func observeBufferHealth() {
+        guard wantsToPlay, pendingSeek == nil, failure == nil,
+              let entry = current, !entry.asset.url.isFileURL, !entry.asset.isStreamingPlaylist,
+              entry.playerItem.status == .readyToPlay else { return }
+        let nowTime = entry.playerItem.currentTime()
+        guard nowTime.isNumeric, nowTime.seconds.isFinite else { return }
+        let pos = max(nowTime.seconds, 0)
+        let end = Self.bufferedEnd(in: entry.playerItem.loadedTimeRanges.map(\.timeRangeValue), at: nowTime)
+        let ahead = end.map { max(0, $0 - pos) } ?? 0
+        let complete = !entry.isStillArriving && (entry.duration.map { $0 > 0 && (end ?? 0) >= $0 - 0.1 } ?? false)
+        let rate = Double(player.rate > 0 ? player.rate : (player.defaultRate > 0 ? player.defaultRate : 1))
+        let previous = bufferPolicy.pressure
+        bufferPolicy.observe(at: bufferClock.now, position: pos, ahead: ahead, rate: rate, complete: complete)
+        if bufferPolicy.pressure != previous {
+            onBufferPressureChange?(bufferPolicy.pressure)
+        }
+    }
+
+    /// Whether the active playing stream has enough headroom for a retry of the next track's preload.
+    var hasPreloadHeadroom: Bool {
+        guard wantsToPlay, !isHeldForBytes, pendingSeek == nil, failure == nil,
+              let entry = current else { return false }
+        if entry.asset.url.isFileURL { return true }
+        guard !entry.asset.isStreamingPlaylist, entry.playerItem.status == .readyToPlay else { return false }
+        let nowTime = entry.playerItem.currentTime()
+        guard nowTime.isNumeric, nowTime.seconds.isFinite else { return false }
+        let pos = max(nowTime.seconds, 0)
+        let end = Self.bufferedEnd(in: entry.playerItem.loadedTimeRanges.map(\.timeRangeValue), at: nowTime)
+        let ahead = end.map { max(0, $0 - pos) } ?? 0
+        let complete = !entry.isStillArriving && (entry.duration.map { $0 > 0 && (end ?? 0) >= $0 - 0.1 } ?? false)
+        let rate = Double(player.rate > 0 ? player.rate : (player.defaultRate > 0 ? player.defaultRate : 1))
+        return bufferPolicy.permitsPreloadRetry(ahead: ahead, rate: rate, complete: complete)
     }
 
     private func cancelUnexpectedPauseRecovery() {
@@ -874,11 +927,9 @@ final class PlaybackDeck: TransitionDeck {
 
     /// Seconds loaded past the playhead; 0 when nothing is loaded there.
     private func loadedAhead(of entry: DeckEntry) -> TimeInterval {
-        let now = entry.playerItem.currentTime().seconds
-        return entry.playerItem.loadedTimeRanges.map(\.timeRangeValue).compactMap { range -> TimeInterval? in
-            let end = range.end.seconds
-            return range.start.seconds <= now + 0.1 && end > now ? end - now : nil
-        }.max() ?? 0
+        let now = entry.playerItem.currentTime()
+        guard now.isNumeric, let end = Self.bufferedEnd(in: entry.playerItem.loadedTimeRanges.map(\.timeRangeValue), at: now) else { return 0 }
+        return max(0, end - now.seconds)
     }
 
     var position: TimeInterval {
@@ -989,7 +1040,14 @@ final class PlaybackDeck: TransitionDeck {
                 MainActor.assumeIsolated {
                     guard let self, let entry else { return }
                     PlaybackLog.debug("\(entry.item.id): playback stalled at \(String(format: "%.2f", self.position))s [\(entry.loadedDescription)]", about: entry.item.trackID)
-                    if entry === self.current { self.rebuffering = true }
+                    if entry === self.current, self.wantsToPlay, !entry.asset.url.isFileURL, !entry.asset.isStreamingPlaylist {
+                        self.rebuffering = true
+                        let previous = self.bufferPolicy.pressure
+                        self.bufferPolicy.stalled(at: self.bufferClock.now)
+                        if self.bufferPolicy.pressure != previous {
+                            self.onBufferPressureChange?(self.bufferPolicy.pressure)
+                        }
+                    }
                     self.onEvent?(self, .stalled(entry))
                 }
             },

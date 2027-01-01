@@ -182,6 +182,25 @@ final class SourceRecoveryWiringTests: XCTestCase {
         XCTAssertFalse(harness.factory.streamChoice.substitutesRefused(for: song.videoId))
         XCTAssertNil(harness.engine.lastError)
     }
+
+    func testNetworkFallbackUsesASeekMadeAfterTheFailure() async throws {
+        let youTube = FakeStreamResolver()
+        let harness = PlayerHarness(test: self, youTube: youTube)
+        let song = try harness.song("seekFallback", seconds: 15, origin: .addon)
+        youTube.serve(song.videoId, from: harness.directory.appending(path: "seekFallback.m4a"), origin: .youtube)
+        harness.resolver.serve(song.videoId, from: harness.directory.appending(path: "seekFallback.m4a"), origin: .addon)
+        harness.player.play([song], startAt: 0)
+        await waitUntil("playing") { harness.engine.isPlaying }
+        let playing = try XCTUnwrap(harness.engine.currentItem)
+
+        harness.player.audioPlayerEngine(harness.engine, didFail: PlaybackError(itemID: playing.id, message: "offline"), willRetry: true)
+        harness.engine.seek(to: 7)
+        let recover = try XCTUnwrap(harness.engine.sourceRecovery)
+        _ = try await recover(playing, .retry(attempt: 1, networkFault: true))
+
+        await waitUntil("YouTube resumed at latest seek") { harness.engine.isPlaying && harness.engine.currentItem?.id.hasSuffix("#original") == true }
+        XCTAssertGreaterThanOrEqual(harness.engine.position, 6.9)
+    }
 }
 
 /// Reports a media-services reset to its first resolve, as an open under way would hear of one, and

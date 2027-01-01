@@ -10,6 +10,7 @@ extension AudioPlayerEngine {
     /// Opens `item` on the session deck at `start`. `reason` nil is a retry of the same item
     /// (no announcement, and the retry budget carries over).
     func openItem(_ item: PlayableItem, at start: TimeInterval, reason: ItemChangeReason?, source: PlayableItem.Source? = nil) {
+        cancelNetworkRetry()
         loadGeneration += 1
         let generation = loadGeneration
         // The item's own preload, still opening it (a skip or a track end that came first): the load
@@ -200,6 +201,9 @@ extension AudioPlayerEngine {
         } onCancel: {
             flight.leave()
         }
+        // A cancelled waiter can receive a late result from an uncooperative provider. Only
+        // a caller still needing this open may publish it for future skips and retries.
+        try Task.checkCancellation()
         openedAudio[item.id] = opened
         pruneCaches()
         return opened
@@ -230,6 +234,8 @@ extension AudioPlayerEngine {
     /// a load, a gapless advance, a crossfade handoff, a skip past an unplayable track.
     func itemBecameCurrent(_ item: PlayableItem, reason: ItemChangeReason) {
         endLiveSkip()
+        cancelNetworkRetry()
+        failedPreload = nil
         shortEnd = nil
         let previousItemID = currentItem?.id
         currentItem = item
@@ -359,15 +365,22 @@ extension AudioPlayerEngine {
     /// the deck; called again from there.
     func preloadUpcoming() {
         guard let next = upcomingItem else {
+            failedPreload = nil
             preloadTask?.cancel()
             active.removeQueued()
             return
         }
         guard let currentEntry = active.current, currentEntry.item.id == currentItem?.id else { return }
+        if failedPreload?.id != next.id { failedPreload = nil }
         if let queued = active.queued, queued.item.id == next.id { return }
         // Every refresh of the queue asks again; restarting an open that is already under way for
         // this very item would only throw its resolve away and start another.
         if let running = preloadTask, !running.isCancelled, preloadingItemID == next.id { return }
+        if let failure = failedPreload {
+            guard let deadline = failure.retryAt, clock.now >= deadline, networkAvailable,
+                  playWhenReady, active.isPlaying, active.hasPreloadHeadroom, sleepTimer?.afterTrack != true else { return }
+            failedPreload = (next.id, nil)
+        }
         preloadTask?.cancel()
         active.removeQueued()
         let deck = active
@@ -376,21 +389,28 @@ extension AudioPlayerEngine {
         let generation = preloadGeneration
         preloadTask = Task { [weak self] in
             guard let self else { return }
-            // Done, one way or another: the next refresh may start it again (a failed open is retried).
+            // Only the latest open can release its in-flight marker.
             defer { if generation == self.preloadGeneration { self.preloadingItemID = nil } }
             do {
                 let entry = try await self.makeEntry(for: next, on: deck)
-                guard self.upcomingItem?.id == next.id, deck === self.active, deck.current === currentEntry else { return }
+                guard !Task.isCancelled, generation == self.preloadGeneration, self.upcomingItem?.id == next.id,
+                      deck === self.active, deck.current === currentEntry else { return }
                 if self.skipSilence, let target = self.silenceMaps[next.id]?.startPosition(policy: self.configuration.skipSilencePolicy) {
                     // Pre-seeked while queued, so the gapless advance lands past the silent intro.
                     await entry.playerItem.seek(to: CMTime(seconds: target, preferredTimescale: 1_000), toleranceBefore: .zero, toleranceAfter: .zero)
-                    guard self.upcomingItem?.id == next.id, deck === self.active, deck.current === currentEntry else { return }
+                    guard !Task.isCancelled, generation == self.preloadGeneration, self.upcomingItem?.id == next.id,
+                          deck === self.active, deck.current === currentEntry else { return }
                 }
+                self.failedPreload = nil
                 deck.enqueue(entry)
             } catch is CancellationError {
                 return
             } catch {
-                // Surfaced when the item is reached: it is opened then, and fails into recovery.
+                // Retry once while the playing track has headroom; otherwise wait until reached.
+                if generation == self.preloadGeneration, self.upcomingItem?.id == next.id,
+                   deck === self.active, self.failedPreload == nil {
+                    self.failedPreload = (next.id, self.clock.now + 2)
+                }
                 PlaybackLog.warning("preloading \(next.id) failed: \(error)", about: next.trackID, error: error)
             }
         }
@@ -480,6 +500,9 @@ extension AudioPlayerEngine {
             publishNowPlaying()
         }
         updatePlayingState()
+        if let deadline = failedPreload?.retryAt, clock.now >= deadline {
+            preloadUpcoming()
+        }
         if skipSilence { enforceSkipSilence(on: deck, entry: entry) }
     }
 }

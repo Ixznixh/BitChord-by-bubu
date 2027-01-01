@@ -338,4 +338,122 @@ final class AutoplayQueueTests: XCTestCase {
         XCTAssertFalse(controller.state.ids.contains("ra1"), "a's suggestions landed after the listener moved on")
         XCTAssertEqual(controller.state.upcomingIds, ["rb1", "rb2"])
     }
+
+    func testManualAddDuringSuspendedRequestIsRecheckedAtDeliveryAndRefillsFromSamePage() async {
+        let radio = FakeRadioSource()
+        radio.setStation("seed", station("r", count: 12))
+        let gate = RadioGate()
+        radio.gate = gate
+        let (controller, _) = makeController(radio: radio)
+        controller.setItems([testSong("seed")], startIndex: 0)
+        await waitUntil { radio.requests == ["seed"] }
+
+        // User manually queues r1 while recommendations are still in flight.
+        controller.addToQueue(testSong("r1"))
+        gate.release()
+        await controller.waitForAutoplay()
+
+        XCTAssertEqual(radio.requests, ["seed"], "no extra radio request needed")
+        XCTAssertEqual(controller.state.ids.filter { $0 == "r1" }.count, 1, "manual copy kept, duplicate dropped")
+        XCTAssertEqual(controller.state.upcoming.filter(\.fromAutoplay).count, AutoplayLoader.maxQueuedAutoplay,
+                       "slot taken by manual add refilled from the same page")
+    }
+
+    func testDuplicateOnlyPageReseedsOnceFromEligibleRelatedSongAndNeverLoops() async {
+        let radio = FakeRadioSource()
+        radio.setStation("seed", [
+            Song(videoId: "alt", title: "Alt Song", artist: "Alt Artist"),
+        ])
+        radio.setStation("alt", [
+            Song(videoId: "alt", title: "Alt Song", artist: "Alt Artist"),
+            Song(videoId: "fresh", title: "Fresh Song", artist: "Fresh Artist"),
+        ])
+        let (controller, _) = makeController(radio: radio)
+        controller.setItems([
+            testSong("seed"),
+            Song(videoId: "alt", title: "Alt Song", artist: "Alt Artist"),
+        ], startIndex: 0)
+        await controller.waitForAutoplay()
+
+        XCTAssertEqual(radio.requests, ["seed", "alt"])
+        XCTAssertEqual(controller.state.upcomingIds, ["alt", "fresh"])
+
+        // Even if the re-seeded page is also duplicate-only, it must stop after one re-seed.
+        let loopRadio = FakeRadioSource()
+        loopRadio.setStation("s0", [testSong("s1")])
+        loopRadio.setStation("s1", [testSong("s2")])
+        loopRadio.setStation("s2", [testSong("s0")])
+        let (loopController, _) = makeController(radio: loopRadio)
+        loopController.setItems([testSong("s0"), testSong("s1"), testSong("s2")], startIndex: 0)
+        await loopController.waitForAutoplay()
+        XCTAssertEqual(loopRadio.requests, ["s0", "s1"])
+    }
+
+    func testLocalFileNeverStartsAStationEvenWithCustomSeedOverride() async {
+        let radio = FakeRadioSource()
+        let local = testSong("file:///var/mobile/local.m4a")
+        radio.setSeed(for: local.videoId, "should-not-be-used")
+        radio.setStation("should-not-be-used", station("r", count: 3))
+        let tracks = try? await AutoplayLoader(source: radio).loadTracks(existing: [], seedSong: local)
+        XCTAssertEqual(tracks, [])
+        XCTAssertTrue(radio.requests.isEmpty)
+    }
+
+    func testFailedShortQueueRetriesOnceAfterDetachedDelay() async {
+        let radio = FakeRadioSource()
+        radio.setStation("a", station("r", count: 2))
+        radio.setFailure("a", times: 1)
+        let (controller, _) = makeController(radio: radio)
+        controller.autoplayLowQueueRetryDelay = .milliseconds(25)
+        controller.setItems([testSong("a"), testSong("b")], startIndex: 0)
+
+        await controller.waitForAutoplay()
+        XCTAssertEqual(radio.requests, ["a"], "no immediate retry mid-queue")
+        XCTAssertTrue(controller.hasPendingAutoplayRetry)
+
+        await controller.waitForAutoplayRetry()
+        XCTAssertEqual(radio.requests, ["a", "a"])
+        XCTAssertEqual(controller.state.ids, ["a", "b", "r1", "r2"])
+    }
+
+    func testDetachedLowQueueRetryIsCancelledOnTransitionOffOrRepeatAll() async {
+        let radio = FakeRadioSource()
+        radio.setFailure("a")
+        let (controller, _) = makeController(radio: radio)
+        controller.autoplayLowQueueRetryDelay = .seconds(5)
+        controller.setItems([testSong("a"), testSong("b")], startIndex: 0)
+        await controller.waitForAutoplay()
+        XCTAssertTrue(controller.hasPendingAutoplayRetry)
+
+        controller.setRepeatMode(.all)
+        XCTAssertFalse(controller.hasPendingAutoplayRetry)
+
+        controller.setRepeatMode(.off)
+        controller.setItems([testSong("a"), testSong("b")], startIndex: 0)
+        await controller.waitForAutoplay()
+        XCTAssertTrue(controller.hasPendingAutoplayRetry)
+        controller.toggleAutoplay()
+        XCTAssertFalse(controller.hasPendingAutoplayRetry)
+    }
+
+    func testUnsuccessfulReconnectLeavesManualContinuationIntactAndSuccessfulReconnectResumesOnce() async {
+        let radio = FakeRadioSource()
+        radio.setFailure("end")
+        let (controller, _) = makeController(radio: radio)
+        let recorder = ItemChangeRecorder()
+        recorder.attach(to: controller)
+        controller.setItems([testSong("end")], startIndex: 0)
+        await controller.waitForAutoplay()
+        XCTAssertEqual(controller.trackDidFinish(), .ended)
+
+        // Failed reconnect must not clear queueEnded.
+        controller.retryAutoplayIfNeeded()
+        await controller.waitForAutoplay()
+        XCTAssertEqual(controller.state.currentSong?.videoId, "end")
+
+        // A manual track added afterwards must still auto-advance cleanly.
+        controller.addToQueue(testSong("manual"))
+        XCTAssertEqual(controller.state.currentSong?.videoId, "manual")
+        XCTAssertEqual(recorder.last?.playback, .play)
+    }
 }

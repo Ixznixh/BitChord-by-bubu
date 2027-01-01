@@ -83,8 +83,72 @@ extension AudioPlayerEngine {
         loadTask = task
     }
 
+    func cancelNetworkRetry() {
+        networkRetry = nil
+        resumingNetworkRetryToken = nil
+    }
+
+    func mayResumeNetworkRetry(generation: Int, token: Int, itemID: String) -> Bool {
+        networkAvailable
+            && playWhenReady
+            && sleepTimer?.afterTrack != true
+            && loadGeneration == generation
+            && currentItem?.id == itemID
+            && !isLoadingItem
+            && !active.isPlaying
+            && resumingNetworkRetryToken == token
+    }
+
+    func resumeNetworkRetryIfNeeded() {
+        guard let pending = networkRetry,
+              networkAvailable,
+              playWhenReady,
+              sleepTimer?.afterTrack != true,
+              loadGeneration == pending.generation,
+              currentItem?.id == pending.item.id,
+              !isLoadingItem,
+              !active.isPlaying else { return }
+        // Claim ownership before awaiting sourceRecovery so duplicate reconnects cannot launch
+        // a second open, and pause/skip/item-change can revoke it by clearing the token.
+        networkRetry = nil
+        resumingNetworkRetryToken = pending.token
+        let sourceRecovery = self.sourceRecovery
+        let reason: RecoveryReason = .retry(attempt: pending.attempt, networkFault: true)
+        let generation = pending.generation
+        let token = pending.token
+        let item = pending.item
+        let attempt = pending.attempt
+        Task { [weak self] in
+            let replacement = try? await sourceRecovery?(item, reason)
+            guard let self, self.mayResumeNetworkRetry(generation: generation, token: token, itemID: item.id) else { return }
+            self.resumingNetworkRetryToken = nil
+            let target = max(self.position, 0)
+            PlaybackLog.debug("resuming offline retry for \(item.id) from \(target)s (attempt \(attempt))", about: item.trackID)
+            var reopened = item
+            if let replacement { reopened.source = replacement }
+            self.recovery.retryingItemID = item.id
+            self.openItem(reopened, at: target, reason: nil)
+        }
+    }
+
     private func recordFailure(item: PlayableItem, error: Error, at position: TimeInterval) {
         let verdict = RecoveryLedger.permanentVerdict(in: error)
+        let networkFault = RecoveryLedger.isNetworkFault(error)
+        if verdict == nil, networkFault, !networkAvailable, playWhenReady, sleepTimer?.afterTrack != true {
+            // Wait for connectivity to return instead of burning retries while offline.
+            networkRetryGeneration &+= 1
+            let token = networkRetryGeneration
+            let attempt = recovery.attemptCount(for: item.id) + 1
+            let message = "Playback failed: \(Self.describe(error))"
+            networkRetry = (item: item, generation: loadGeneration, token: token, position: max(position, 0), attempt: attempt)
+            resumingNetworkRetryToken = nil
+            self.position = max(position, 0)
+            lastError = PlaybackError(itemID: item.id, message: message, isPermanent: false, attempt: attempt)
+            delegate?.audioPlayerEngine(self, didFail: lastError!, willRetry: true)
+            isLoadingItem = false
+            updatePlayingState()
+            return
+        }
         let decision = recovery.recordFailure(itemID: item.id, verdict: verdict)
         let message = "Playback failed: \(verdict ?? Self.describe(error))"
         switch decision {
@@ -93,7 +157,6 @@ extension AudioPlayerEngine {
             delegate?.audioPlayerEngine(self, didFail: lastError!, willRetry: true)
             let sourceRecovery = self.sourceRecovery
             // Read now, not after the delay: it describes this failure.
-            let networkFault = RecoveryLedger.isNetworkFault(error)
             let reason: RecoveryReason = RecoveryLedger.isSystemFault(error) ? .systemFault : .retry(attempt: attempt, networkFault: networkFault)
             let generation = loadGeneration
             Task { [weak self] in

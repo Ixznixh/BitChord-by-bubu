@@ -132,6 +132,89 @@ final class PlaybackRecoveryEngineTests: EngineTestCase {
         XCTAssertEqual(reasons, [.missingLocalFile(missing)])
         XCTAssertEqual(h.engine.currentItem?.id, "downloaded")
     }
+
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        var count: Int { lock.withLock { value } }
+        func increment() -> Int {
+            lock.withLock {
+                value += 1
+                return value
+            }
+        }
+    }
+
+    func testOfflineFailureWaitsForReconnectAndResumesOnceAtLatestSeek() async throws {
+        let good = try ToneFile.tone(10, in: directory, name: "offline-resume")
+        let attempts = Counter()
+        let item = PlayableItem(id: "offline-item", title: "O", artist: "A", source: .asset {
+            if attempts.increment() == 1 { throw URLError(.notConnectedToInternet) }
+            return AVURLAsset(url: good)
+        })
+        let h = harness(queue: [item])
+        var recoveries: [RecoveryReason] = []
+        h.engine.sourceRecovery = { _, reason in
+            recoveries.append(reason)
+            return .file(good)
+        }
+        h.engine.setNetworkAvailable(false)
+        h.engine.load(item, startingAt: 1, playWhenReady: true)
+        await waitUntil("parked for reconnect") { h.engine.networkRetry != nil && !h.engine.isBuffering }
+        XCTAssertEqual(attempts.count, 1, "must not burn retries while offline")
+        XCTAssertTrue(recoveries.isEmpty)
+
+        // Seek while offline: reconnect must resume at the latest seek target.
+        h.engine.seek(to: 5)
+        h.engine.setNetworkAvailable(true)
+        h.engine.setNetworkAvailable(true) // duplicate reconnect must be ignored
+        await waitUntil("resumed playing") { h.engine.isPlaying }
+        XCTAssertEqual(recoveries, [.retry(attempt: 1, networkFault: true)])
+        XCTAssertGreaterThanOrEqual(h.engine.position, 4.9)
+    }
+
+    func testPauseTimerOrAnotherItemCancelsOfflineRetry() async throws {
+        let good = try ToneFile.tone(5, in: directory, name: "offline-cancel")
+        let other = try tone(3, name: "offline-other")
+        let item = PlayableItem(id: "offline-cancel", title: "O", artist: "A", source: .asset { throw URLError(.notConnectedToInternet) })
+        let h = harness(queue: [item, other])
+        var recoveries = 0
+        h.engine.sourceRecovery = { _, _ in recoveries += 1; return .file(good) }
+        h.engine.setNetworkAvailable(false)
+
+        // Pause cancels parked retry.
+        h.engine.load(item, playWhenReady: true)
+        await waitUntil("parked") { h.engine.networkRetry != nil }
+        h.engine.pause()
+        XCTAssertNil(h.engine.networkRetry)
+        h.engine.setNetworkAvailable(true)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(recoveries, 0)
+
+        // Sleep timer after track cancels parked retry.
+        h.engine.setNetworkAvailable(false)
+        h.engine.load(item, playWhenReady: true)
+        await waitUntil("parked again") { h.engine.networkRetry != nil }
+        h.engine.startSleepTimer(.endOfTrack)
+        XCTAssertNil(h.engine.networkRetry)
+    }
+
+    func testChangingConnectivityAloneDoesNotReopenBufferedAudio() async throws {
+        let goodURL = try ToneFile.tone(8, in: directory, name: "online-flap")
+        let opens = Counter()
+        let item = PlayableItem(id: "flap", title: "F", artist: "A", source: .asset {
+            _ = opens.increment()
+            return AVURLAsset(url: goodURL)
+        })
+        let h = harness(queue: [item])
+        h.engine.load(item, playWhenReady: true)
+        await waitUntil("playing") { h.engine.isPlaying }
+        h.engine.setNetworkAvailable(false)
+        h.engine.setNetworkAvailable(true)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(opens.count, 1)
+        XCTAssertTrue(h.engine.isPlaying)
+    }
 }
 
 /// Stats for nerds as measured off the playing item.

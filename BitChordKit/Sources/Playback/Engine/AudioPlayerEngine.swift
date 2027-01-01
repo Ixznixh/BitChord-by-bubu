@@ -118,6 +118,8 @@ public final class AudioPlayerEngine {
     public internal(set) var isSmartMixInProgress = false
     /// Where the planned Automix transition sits on the current track, when the planner lets it show.
     public internal(set) var transitionWindow: TransitionWindow?
+    /// Observed delivery-rate pressure for the active non-HLS stream.
+    public internal(set) var bufferPressure: PlaybackBufferPressure = .normal
 
     var storedRate: Float = 1
     var storedCrossfade: TimeInterval = 0
@@ -252,6 +254,14 @@ public final class AudioPlayerEngine {
     /// The item ``preloadTask`` is opening, so a refresh that asks for the same one leaves it be.
     @ObservationIgnored var preloadingItemID: String?
     @ObservationIgnored var preloadGeneration = 0
+    /// One delayed retry allowance when preloading the upcoming item fails.
+    @ObservationIgnored var failedPreload: (id: String, retryAt: TimeInterval?)?
+    /// Connectivity state fed by the app's network monitor; defaults true for headless tests.
+    @ObservationIgnored var networkAvailable = true
+    /// Pending offline network fault waiting for connectivity to return before resuming once.
+    @ObservationIgnored var networkRetry: (item: PlayableItem, generation: Int, token: Int, position: TimeInterval, attempt: Int)?
+    @ObservationIgnored var resumingNetworkRetryToken: Int?
+    @ObservationIgnored var networkRetryGeneration = 0
     @ObservationIgnored var armTask: Task<Void, Never>?
     @ObservationIgnored var statsTask: Task<Void, Never>?
     @ObservationIgnored var sleepTask: Task<Void, Never>?
@@ -329,9 +339,24 @@ public final class AudioPlayerEngine {
     }
 
     func wire(_ deck: PlaybackDeck) {
+        deck.bufferClock = clock
+        deck.onBufferPressureChange = { [weak self, weak deck] pressure in
+            guard let self, let deck, deck === self.active else { return }
+            if self.bufferPressure != pressure { self.bufferPressure = pressure }
+        }
         deck.onEvent = { [weak self] deck, event in self?.handle(event, from: deck) }
         deck.observePeriodically(every: configuration.positionUpdateInterval) { [weak self] deck in
             self?.positionTick(deck)
+        }
+    }
+
+    /// Updates live connectivity. Coming back online resumes a parked offline fault once without
+    /// reopening already buffered or playing audio.
+    public func setNetworkAvailable(_ online: Bool) {
+        let wasOnline = networkAvailable
+        networkAvailable = online
+        if !wasOnline, online {
+            resumeNetworkRetryIfNeeded()
         }
     }
 
@@ -407,8 +432,10 @@ public final class AudioPlayerEngine {
         // Parked after its retries ran out (offline, say): the last attempt emptied the deck, so
         // there is nothing to resume. Play opens it again where it stopped, with a fresh budget.
         if active.current == nil, !isLoadingItem {
+            let at = networkRetry?.item.id == item.id ? (networkRetry?.position ?? position) : position
+            cancelNetworkRetry()
             cancelSwap()
-            openItem(item, at: position, reason: nil)
+            openItem(item, at: at, reason: nil)
             return
         }
         active.play()
@@ -436,6 +463,14 @@ public final class AudioPlayerEngine {
         let target = min(max(time, 0), upper)
         position = target
         hasEnded = false
+        if var pending = networkRetry, pending.item.id == currentItem?.id {
+            // Preserve the offline retry and resume at the listener's latest seek target.
+            pending.position = target
+            networkRetry = pending
+            publishNowPlaying()
+            checkpoint()
+            return
+        }
         if isLoadingItem {
             pendingLoadSeek = target
             publishNowPlaying()
@@ -481,6 +516,7 @@ public final class AudioPlayerEngine {
 
     /// Stops and forgets the current item, and the sleep timer with it.
     public func stop() {
+        cancelNetworkRetry()
         cancelSwap()
         crossfade.onSkipRequested()
         crossfade.release()
@@ -563,6 +599,7 @@ public final class AudioPlayerEngine {
         case .duration(let seconds):
             sleepTimer = SleepTimerState(deadline: clock.now + max(seconds, 0))
         case .endOfTrack:
+            cancelNetworkRetry()
             sleepTimer = SleepTimerState(afterTrack: true)
         }
         if let deadline = sleepTimer?.deadline { scheduleSleep(at: deadline) }
@@ -664,6 +701,7 @@ public final class AudioPlayerEngine {
     }
 
     func pausePlayback() {
+        cancelNetworkRetry()
         endLiveSkip()
         setPlayWhenReady(false)
         active.pause()

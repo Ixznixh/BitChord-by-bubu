@@ -148,6 +148,9 @@ final class PlayerController {
     @ObservationIgnored private var readAheadJob: Task<Void, Never>?
     /// Background whole-track caching task for the active song when Smart Track Buffering is on.
     @ObservationIgnored private var currentTrackBufferTask: Task<Void, Never>?
+    @ObservationIgnored private var networkTask: Task<Void, Never>?
+    private var networkAllowsSpeculation = true
+    private var deferSpeculativeCache: Bool { !networkAllowsSpeculation || engine.bufferPressure != .normal }
     /// How long after a track starts the partial add-on copies behind it are dropped (Android's
     /// `FOREIGN_CACHE_PURGE_DELAY_MS`): long enough for a crossfade to be done with the outgoing
     /// track, and for a run of skips to come to rest.
@@ -174,7 +177,8 @@ final class PlayerController {
         settings: AppSettings,
         sources: PlaybackSourceFactory,
         likeState: LikeState,
-        processors: [AudioDSPProcessor] = []
+        processors: [AudioDSPProcessor] = [],
+        network: (any NetworkStatusProviding)? = nil
     ) {
         self.engine = engine
         self.queue = queue
@@ -197,14 +201,39 @@ final class PlayerController {
             // A lossless copy that began with no figure plays with no tap: this gives it one.
             self.engine.audioProcessingDidChange()
         }
+        sources.permitsBackgroundCompletion = { [weak self] in
+            guard let self else { return false }
+            return self.engine.isPlaying && !self.deferSpeculativeCache
+        }
         bindSettings()
         bindQueue()
         bindMusicOnlyConversion()
+        if let network {
+            let status = network.status
+            let initial = status.isOnline
+            networkAllowsSpeculation = initial && !status.isConstrained
+            engine.setNetworkAvailable(initial)
+            let updates = network.statusUpdates()
+            networkTask = Task { [weak self] in
+                var wasOnline = initial
+                for await status in updates {
+                    guard !Task.isCancelled, let self else { return }
+                    self.networkAllowsSpeculation = status.isOnline && !status.isConstrained
+                    self.engine.setNetworkAvailable(status.isOnline)
+                    if !wasOnline, status.isOnline, !self.isInParty {
+                        self.queue.retryAutoplayIfNeeded()
+                    }
+                    wasOnline = status.isOnline
+                }
+            }
+        }
     }
 
     /// Dispose of a player together with its asynchronous collaborators. In particular a
     /// quality upgrade must not reopen an engine after its decks have been shut down.
     func shutdown() async {
+        networkTask?.cancel()
+        networkTask = nil
         trackers.forEach { $0.cancel() }
         trackers.removeAll()
         queue.onCurrentItemChange = nil
@@ -875,17 +904,20 @@ final class PlayerController {
     /// and the switch is a new engine item, so it doesn't spend the retries YouTube's copy may need.
     /// False leaves the failure to the ordinary retry.
     private func fellBackToYouTube(_ item: PlayableItem, reason: RecoveryReason) async -> Bool {
-        guard case .retry = reason, let song = currentSong, sources.engineItemID(for: song) == item.id,
+        guard case .retry(_, let networkFault) = reason, let song = currentSong, sources.engineItemID(for: song) == item.id,
               sources.diedAboveYouTube(item) else { return false }
-        let position = failedAt.flatMap { $0.itemID == item.id ? $0.position : nil } ?? engine.position
+        // Cache cleanup can suspend. Re-check ownership before mutating the row's source so a
+        // cancelled route cannot leave the replacement tagged on the wrong entry.
+        _ = await sources.recoveredSource(for: item, reason: reason)
+        guard !Task.isCancelled, engine.currentItem?.id == item.id,
+              sources.engineItemID(for: song) == item.id else { return true }
+        let captured = failedAt.flatMap { $0.itemID == item.id ? $0.position : nil }
+        // A seek while offline supersedes the failure checkpoint, even on a source fallback.
+        let position = networkFault ? engine.position : (captured ?? engine.position)
         DebugLog.w("Player", "'\(song.title)' failed on a higher-quality source; falling back to YouTube audio")
         qualityUpgrades?.forget(song)
         qualityUpgrades?.upgrade.refuseUpgrades(song.videoId)
         sources.fallBackToYouTube(song)
-        // The same cache discard a retry makes, before the reopen.
-        _ = await sources.recoveredSource(for: item, reason: reason)
-        // A skip meanwhile took the engine elsewhere: the refusal stands, nothing is reopened.
-        guard engine.currentItem?.id == item.id else { return true }
         currentStream = nil
         engine.load(sources.item(for: song), startingAt: position, playWhenReady: nil)
         return true
@@ -1002,6 +1034,7 @@ final class PlayerController {
         // same rows (Queue only's whole next-track copy needs an unmetered one), so a change in
         // either re-plans it.
         return ["playing:\(engine.playWhenReady)", "unmetered:\(sources.isUnmetered())",
+                "speculate:\(!deferSpeculativeCache)",
                 "wifiOnly:\(SmartCachePolicy.shared.wifiOnlySmartCache)",
                 "smartBuffer:\(SmartCachePolicy.shared.smartTrackBuffering)",
                 "conserveBattery:\(PowerProfile.shared.shouldConserveBattery)",
@@ -1017,7 +1050,7 @@ final class PlayerController {
     private func prefetchUpcoming() {
         guard let cache = sources.cache else { return }
         let smartCacheAllows = !SmartCachePolicy.shared.wifiOnlySmartCache || sources.isUnmetered()
-        let songs = smartCacheAllows && queue.state.currentSong != nil && engine.playWhenReady
+        let songs = !deferSpeculativeCache && smartCacheAllows && queue.state.currentSong != nil && engine.playWhenReady
             ? Array(queue.state.upcoming.prefix(AudioStreamCache.queueDepth))
             : []
         let items = songs.isEmpty ? [] : sources.prefetchItems(for: songs)
@@ -1039,6 +1072,7 @@ final class PlayerController {
               let song = queue.state.currentSong,
               let stream = currentStream,
               engine.playWhenReady,
+              !deferSpeculativeCache,
               SmartCachePolicy.shared.smartTrackBuffering,
               !SmartCachePolicy.shared.wifiOnlySmartCache || sources.isUnmetered(),
               !PowerProfile.shared.shouldConserveBattery else { return }

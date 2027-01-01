@@ -71,6 +71,8 @@ final class PlaybackSourceFactory {
     /// Whether the connection is unmetered: the only one a played segmented copy's missing parts
     /// are fetched on, so the track is whole for its next play and the offline backup.
     var isUnmetered: () -> Bool = { false }
+    /// Optional whole-copy pulls yield to the playing stream, including between cache chunks.
+    var permitsBackgroundCompletion: () -> Bool = { true }
     /// Whether `videoId` is still the track playing.
     var isPlaying: (String) -> Bool = { _ in false }
     /// Whether `videoId` is still in the queue: a copy waiting for its row to become current
@@ -103,10 +105,24 @@ final class PlaybackSourceFactory {
                       ContinuousClock.now < deadline,
                       (try? await Task.sleep(for: .milliseconds(250))) != nil else { return }
             }
-            // Still this copy: an upgrade that swapped another in meanwhile leaves this one unread.
-            guard (try? await Task.sleep(for: delay)) != nil,
-                  let self, self.isUnmetered(), self.isPlaying(videoId), self.playingKeys.key(for: videoId) == key.rawValue else { return }
-            let whole = await cache.cacheCompletely(key, source: source)
+            // Recheck before each missing range. A seek, network change or drained buffer can make
+            // a whole-file transfer inappropriate long after it began.
+            guard (try? await Task.sleep(for: delay)) != nil else { return }
+            let ready: @Sendable () async -> Bool = { [weak self] in
+                while let factory = self, !Task.isCancelled {
+                    let decision = await MainActor.run { () -> Bool? in
+                        guard factory.isUnmetered(), factory.isPlaying(videoId),
+                              factory.playingKeys.key(for: videoId) == key.rawValue else { return nil }
+                        return factory.permitsBackgroundCompletion()
+                    }
+                    guard let permitted = decision else { return false }
+                    if permitted { return true }
+                    guard ContinuousClock.now < deadline,
+                          (try? await Task.sleep(for: .milliseconds(500))) != nil else { return false }
+                }
+                return false
+            }
+            let whole = await cache.cacheCompletely(key, source: source, shouldContinue: ready)
             TrackLog.d(Self.logCategory, "segmented copy \(key) \(whole ? "is whole" : "is not whole yet")", about: videoId)
         }
     }
