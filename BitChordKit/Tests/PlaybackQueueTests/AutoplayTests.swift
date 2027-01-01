@@ -358,6 +358,22 @@ final class AutoplayQueueTests: XCTestCase {
         XCTAssertEqual(radio.requests, ["now"])
     }
 
+    func testDeliveryUsesTheRestOfTheSamePageWhenAManualAddTakesASlot() async {
+        let radio = FakeRadioSource()
+        let page = station("r", count: 11)
+        radio.setStation("now", page)
+        radio.gate = RadioGate()
+        let (controller, _) = makeController(radio: radio)
+        controller.setItems([testSong("now")], startIndex: 0)
+        await waitUntil { radio.requests == ["now"] }
+        controller.addToQueue(page[0])
+        radio.gate?.release()
+        await controller.waitForAutoplay()
+        XCTAssertEqual(controller.state.upcoming.filter(\.fromAutoplay).count, AutoplayLoader.maxQueuedAutoplay)
+        XCTAssertEqual(Set(controller.state.upcomingIds), Set(page.map(\.videoId)))
+        XCTAssertEqual(radio.requests, ["now"])
+    }
+
     func testConsumedRecentManualEntryAndAltCutAreNotResuggestedAndManualDuplicatesStay() async {
         let radio = FakeRadioSource()
         let manual = Song(videoId: "m1", title: "Kesariya", artist: "Arijit Singh", queueTier: .userQueue)
@@ -607,6 +623,7 @@ final class AutoplayQueueTests: XCTestCase {
         grown.addToQueue(testSong("c"))
         grown.addToQueue(testSong("d"))
         await grown.waitForAutoplayRetry()
+        XCTAssertFalse(grown.hasPendingAutoplayRetry)
         XCTAssertEqual(grownRadio.requests, ["a"])
 
         // Emptying the tail cancels the pending retry before immediately re-arming.
@@ -622,6 +639,41 @@ final class AutoplayQueueTests: XCTestCase {
         XCTAssertFalse(emptied.hasPendingAutoplayRetry)
         await emptied.waitForAutoplay()
         XCTAssertEqual(emptied.state.ids, ["a", "q1"])
+    }
+
+    func testUnsuccessfulReconnectLeavesManualContinuationIntact() async {
+        for fails in [true, false] {
+            let radio = FakeRadioSource()
+            let (controller, _) = makeController(radio: radio)
+            controller.setItems([testSong("now")], startIndex: 0)
+            await controller.waitForAutoplay()
+            XCTAssertEqual(controller.trackDidFinish(), .ended)
+            await controller.waitForAutoplay()
+            if fails { radio.setFailure("now") }
+            let before = radio.requests.count
+            controller.retryAutoplayIfNeeded()
+            await controller.waitForAutoplay()
+            XCTAssertEqual(radio.requests.count, before + 1)
+            controller.addToQueue(testSong("manual"))
+            XCTAssertEqual(controller.state.currentSong?.videoId, "manual")
+            await controller.waitForAutoplay()
+        }
+    }
+
+    func testReconnectStartedBeforeTheSongEndsStillAdvancesOnce() async {
+        let radio = FakeRadioSource()
+        let (controller, _) = makeController(radio: radio)
+        controller.setItems([testSong("now")], startIndex: 0)
+        await controller.waitForAutoplay()
+        radio.setStation("now", station("r", count: 2))
+        radio.gate = RadioGate()
+        controller.retryAutoplayIfNeeded()
+        await waitUntil { radio.requests.count == 3 }
+        XCTAssertEqual(controller.trackDidFinish(), .ended)
+        radio.gate?.release()
+        await controller.waitForAutoplay()
+        XCTAssertEqual(controller.state.currentSong?.videoId, "r1")
+        XCTAssertEqual(controller.state.upcomingIds, ["r2"])
     }
 
     func testReconnectRetryRecoversOnceIsDebouncedAndPreventsLateReplay() async {

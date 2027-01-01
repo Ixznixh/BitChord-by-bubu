@@ -1153,9 +1153,10 @@ public final class PlaybackQueueController {
         }
         lastReconnectRetryEntryId = current.queueEntryId
         lastReconnectRetryAt = now
-        // Reconnect refills upcoming tracks without unexpectedly restarting a queue that already ended.
-        queueEnded = false
-        startAutoplayLoad(for: current, needed: needed, allowEmptyRetry: false, allowLowQueueRetry: false)
+        // Suppress a late restart only for recommendations delivered to an already-ended queue.
+        // A failed request must leave a later manual add free to advance normally.
+        startAutoplayLoad(for: current, needed: needed, allowEmptyRetry: false, allowLowQueueRetry: false,
+                          refillOnly: queueEnded)
     }
 
     /// Tops the queue back up to ``AutoplayLoader/maxQueuedAutoplay`` suggestions ahead of the
@@ -1176,7 +1177,8 @@ public final class PlaybackQueueController {
         for current: Song,
         needed: Int,
         allowEmptyRetry: Bool,
-        allowLowQueueRetry: Bool
+        allowLowQueueRetry: Bool,
+        refillOnly: Bool = false
     ) {
         cancelAutoplayRetryTask()
         autoplaySeed = current.videoId
@@ -1190,7 +1192,8 @@ public final class PlaybackQueueController {
                 needed: needed,
                 generation: generation,
                 allowEmptyRetry: allowEmptyRetry,
-                allowLowQueueRetry: allowLowQueueRetry
+                allowLowQueueRetry: allowLowQueueRetry,
+                refillOnly: refillOnly
             )
         }
     }
@@ -1207,9 +1210,9 @@ public final class PlaybackQueueController {
             } catch {
                 return
             }
-            guard !Task.isCancelled, let self else { return }
-            guard self.autoplayRetryGeneration == retryGeneration,
-                  self.autoplayGeneration == generation,
+            guard !Task.isCancelled, let self, self.autoplayRetryGeneration == retryGeneration else { return }
+            self.autoplayRetryTask = nil
+            guard self.autoplayGeneration == generation,
                   self.autoplayWanted(),
                   !self.autoplayLoading,
                   self.autoplayNeedsRetry,
@@ -1218,7 +1221,6 @@ public final class PlaybackQueueController {
             else { return }
             let needed = AutoplayLoader.maxQueuedAutoplay - self.state.upcoming.filter(\.fromAutoplay).count
             guard needed > 0 else { return }
-            self.autoplayRetryTask = nil
             self.startAutoplayLoad(for: current, needed: needed, allowEmptyRetry: false, allowLowQueueRetry: false)
         }
     }
@@ -1278,7 +1280,8 @@ public final class PlaybackQueueController {
         needed: Int,
         generation: Int,
         allowEmptyRetry: Bool,
-        allowLowQueueRetry: Bool
+        allowLowQueueRetry: Bool,
+        refillOnly: Bool
     ) async {
         defer {
             if autoplayGeneration == generation {
@@ -1344,7 +1347,9 @@ public final class PlaybackQueueController {
                     seedSong: seed,
                     attributionSong: attributionSong,
                     resolvedSeed: preResolvedSeed,
-                    limit: remaining,
+                    // Keep a bounded reserve so concurrent manual adds don't hide later
+                    // valid tracks on this same page or force another station request.
+                    limit: AutoplayLoader.initialStationTracks,
                     smartDJ: selection
                 )
             } catch {
@@ -1359,7 +1364,10 @@ public final class PlaybackQueueController {
                     triedResolvedSeeds.insert(resolvedSeed)
                 }
                 let latestRatings = smartDJActive ? (smartDJRatings?() ?? [:]) : [:]
-                let filtered = filterForDelivery(batch.tracks, smartDJActive: smartDJActive, latestRatings: latestRatings)
+                let capacity = AutoplayLoader.maxQueuedAutoplay - state.upcoming.filter(\.fromAutoplay).count
+                guard capacity > 0 else { return }
+                let eligible = filterForDelivery(batch.tracks, smartDJActive: smartDJActive, latestRatings: latestRatings)
+                let filtered = Array(eligible.prefix(min(remaining, capacity)))
                 if !filtered.isEmpty {
                     if party.inParty {
                         // Not into this queue directly: the party's broadcast reconciles every device,
@@ -1382,6 +1390,7 @@ public final class PlaybackQueueController {
                         autoplayNeedsRetry = false
                         if smartDJActive { smartDJRound += 1 }
                         if settings.dontRepeatSuggestions { sessionSongHistory += filtered }
+                        if refillOnly { queueEnded = false }
                         appendItems(filtered)
                     }
                     return
