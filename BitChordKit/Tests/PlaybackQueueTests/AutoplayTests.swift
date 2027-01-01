@@ -338,4 +338,179 @@ final class AutoplayQueueTests: XCTestCase {
         XCTAssertFalse(controller.state.ids.contains("ra1"), "a's suggestions landed after the listener moved on")
         XCTAssertEqual(controller.state.upcomingIds, ["rb1", "rb2"])
     }
+
+    func testManualAddDuringSuspendedRequestIsRecheckedAtDelivery() async {
+        let radio = FakeRadioSource()
+        let altVideo = Song(videoId: "alt-vid", title: "Blinding Lights (Official Video)", artist: "The Weeknd")
+        radio.setStation("now", [testSong("dup"), altVideo, testSong("fresh")])
+        let (controller, _) = makeController(radio: radio)
+
+        radio.gate = RadioGate()
+        controller.setItems([testSong("now")], startIndex: 0)
+        await waitUntil { radio.requests == ["now"] }
+
+        controller.addToQueue(testSong("dup"))
+        controller.addToQueue(Song(videoId: "alt-audio", title: "Blinding Lights", artist: "The Weeknd"))
+        radio.gate?.release()
+        await controller.waitForAutoplay()
+
+        XCTAssertEqual(controller.state.ids, ["now", "dup", "alt-audio", "fresh"])
+        XCTAssertEqual(radio.requests, ["now"])
+    }
+
+    func testConsumedRecentManualEntryAndAltCutAreNotResuggestedAndManualDuplicatesStay() async {
+        let radio = FakeRadioSource()
+        let manual = Song(videoId: "m1", title: "Kesariya", artist: "Arijit Singh", queueTier: .userQueue)
+        let manualAlt = Song(videoId: "m1-vid", title: "Kesariya (Official Video)", artist: "Arijit Singh, Pritam")
+        radio.setStation("c1", [manual, manualAlt, testSong("fresh")])
+        let (controller, _) = makeController(radio: radio)
+        controller.setItems([manual, testSong("c1")], startIndex: 0)
+        await controller.waitForAutoplay()
+
+        controller.skipToNext()
+        await controller.waitForAutoplay()
+        XCTAssertEqual(controller.state.ids, ["c1", "fresh"], "consumed manual entry and its alternative cut stay out")
+
+        // Intentional manual duplicates are unaffected.
+        let copy = testSong("dup")
+        controller.addToQueue(copy)
+        controller.addToQueue(copy)
+        XCTAssertEqual(controller.state.ids, ["c1", "dup", "dup", "fresh"])
+    }
+
+    func testDuplicateOnlyPageReseedsOnceFromEligibleRelatedSongAndNeverLoops() async {
+        let radio = FakeRadioSource()
+        var seed = testSong("now")
+        seed.radioName = "Now Radio"
+        seed.playbackSource = "My Mix"
+        seed.playbackSourceType = .browse
+        seed.playbackSourceId = "mix-1"
+
+        radio.setStation("now", [testSong("already"), testSong("now")])
+        radio.setStation("already", [testSong("now"), testSong("already"), testSong("fresh1")])
+        let (controller, _) = makeController(radio: radio)
+        controller.setItems([seed, testSong("already")], startIndex: 0)
+        await controller.waitForAutoplay()
+
+        XCTAssertEqual(radio.requests, ["now", "already"])
+        XCTAssertEqual(controller.state.upcomingIds, ["already", "fresh1"])
+        let delivered = controller.state.upcoming.last
+        XCTAssertEqual(delivered?.radioName, "Now Radio")
+        XCTAssertEqual(delivered?.playbackSource, "My Mix")
+        XCTAssertEqual(delivered?.playbackSourceType, .browse)
+        XCTAssertEqual(delivered?.playbackSourceId, "mix-1")
+        XCTAssertEqual(delivered?.queueTier, .autoplay)
+
+        // When the re-seed is also duplicate-only, AutoPlay stops instead of looping endlessly.
+        let loopingRadio = FakeRadioSource()
+        loopingRadio.setStation("now", [testSong("already")])
+        loopingRadio.setStation("already", [testSong("now"), testSong("already")])
+        let (looping, _) = makeController(radio: loopingRadio)
+        looping.setItems([testSong("now"), testSong("already")], startIndex: 0)
+        await looping.waitForAutoplay()
+
+        XCTAssertEqual(loopingRadio.requests, ["now", "already"])
+        XCTAssertEqual(looping.state.ids, ["now", "already"])
+    }
+
+    func testDuplicateOnlyPageAfterSuspendedManualAddReseedsOnce() async {
+        let radio = FakeRadioSource()
+        let second = Song(videoId: "m2", title: "Tum Hi Ho", artist: "Arijit Singh")
+        let secondManual = Song(videoId: "m2-audio", title: "Tum Hi Ho (Official Audio)", artist: "Arijit Singh")
+        radio.setStation("now", [testSong("m1"), second])
+        radio.setStation("m1", [second, testSong("fresh")])
+        let (controller, _) = makeController(radio: radio)
+
+        radio.gate = RadioGate()
+        controller.setItems([testSong("now")], startIndex: 0)
+        await waitUntil { radio.requests == ["now"] }
+
+        controller.addToQueue(testSong("m1"))
+        controller.addToQueue(secondManual)
+        radio.gate?.release()
+        await controller.waitForAutoplay()
+
+        XCTAssertEqual(radio.requests, ["now", "m1"])
+        XCTAssertEqual(controller.state.upcomingIds, ["m1", "m2-audio", "fresh"])
+    }
+
+    func testLocalFileNeverStartsAStationEvenWithCustomSeedOverride() async throws {
+        let radio = FakeRadioSource()
+        let local = testSong("file:///var/mobile/local.m4a")
+        radio.setStation(local.videoId, station("r", count: 2))
+
+        let loaderTracks = try await AutoplayLoader(source: radio).loadTracks(existing: [], seedSong: local)
+        XCTAssertEqual(loaderTracks, [])
+        XCTAssertTrue(radio.requests.isEmpty)
+
+        let (controller, _) = makeController(radio: radio)
+        controller.setItems([local], startIndex: 0)
+        await controller.waitForAutoplay()
+        XCTAssertTrue(radio.requests.isEmpty)
+        XCTAssertEqual(controller.state.ids, [local.videoId])
+
+        // A duplicate-only page containing only the seed and a local file makes no second request.
+        radio.setStation("now", [testSong("now"), local])
+        controller.setItems([testSong("now")], startIndex: 0)
+        await controller.waitForAutoplay()
+        XCTAssertEqual(radio.requests, ["now"])
+        XCTAssertEqual(controller.state.ids, ["now"])
+    }
+
+    func testRecentHistoryIsBoundedWhileDontRepeatKeepsLongerSessionHistory() async {
+        let oldManual = testSong("old-manual", tier: .userQueue)
+        let timeline = [oldManual] + (0...50).map { testSong("c\($0)", tier: .context) }
+
+        // Default mode bounds recent history to QueueHistory.maxEntries (25).
+        let defaultRadio = FakeRadioSource()
+        let (defaultController, _) = makeController(autoplay: false, radio: defaultRadio)
+        defaultController.setItems(timeline, startIndex: 0)
+        for _ in 0..<51 { defaultController.skipToNext() }
+        XCTAssertEqual(defaultController.state.currentSong?.videoId, "c50")
+
+        defaultRadio.setStation("c50", [oldManual, testSong("c24"), testSong("fresh")])
+        defaultController.toggleAutoplay()
+        await defaultController.waitForAutoplay()
+        XCTAssertEqual(defaultController.state.upcomingIds, ["old-manual", "fresh"], "c24 remains inside the 25-entry recent history window")
+
+        // Don't-repeat mode keeps the longer session history beyond 25 entries.
+        let sessionRadio = FakeRadioSource()
+        let (sessionController, settings) = makeController(autoplay: true, radio: sessionRadio)
+        settings.dontRepeatSuggestions = true
+        sessionController.setItems(timeline, startIndex: 0)
+        for _ in 0..<50 { sessionController.skipToNext() }
+        sessionRadio.setStation("c50", [oldManual, testSong("c24"), testSong("fresh")])
+        sessionController.skipToNext()
+        await sessionController.waitForAutoplay()
+        XCTAssertEqual(sessionController.state.currentSong?.videoId, "c50")
+        XCTAssertEqual(sessionController.state.upcomingIds, ["fresh"])
+    }
+
+    func testPartyDeliveryRechecksDuplicatesBeforeOffering() async {
+        let radio = FakeRadioSource()
+        radio.setStation("now", [testSong("added"), testSong("fresh")])
+        let (controller, _) = makeController(autoplay: false, radio: radio)
+        var offered: [[Song]] = []
+        controller.partyAutoplaySupplier = { songs in
+            offered.append(songs)
+            return true
+        }
+        controller.party = AutoplayPartyContext(
+            code: "ABC123",
+            yourMemberId: "me",
+            members: [.init(memberId: "me", isHost: true)],
+            partyAutoplayEnabled: true
+        )
+
+        radio.gate = RadioGate()
+        controller.setItems([testSong("now")], startIndex: 0)
+        await waitUntil { radio.requests == ["now"] }
+
+        controller.insertItems([testSong("added", tier: .userQueue)], at: 1)
+        radio.gate?.release()
+        await controller.waitForAutoplay()
+
+        XCTAssertEqual(offered.count, 1)
+        XCTAssertEqual(offered.first?.map(\.videoId), ["fresh"])
+    }
 }

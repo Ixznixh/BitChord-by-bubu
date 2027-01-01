@@ -49,22 +49,63 @@ public struct AutoplayLoader: Sendable {
     /// An empty result (no YouTube seed, or nothing new in the mix) is not an error; a failed radio
     /// request throws.
     public func loadTracks(existing: [Song], seedSong: Song, limit: Int = maxQueuedAutoplay, smartDJ: SmartDJSelection? = nil) async throws -> [Song] {
-        // Never send a local/offline device file as a Smart DJ radio seed, even if a custom
+        try await loadBatch(
+            existing: existing,
+            seedSong: seedSong,
+            attributionSong: seedSong,
+            resolvedSeed: nil,
+            limit: limit,
+            smartDJ: smartDJ
+        ).tracks
+    }
+
+    struct Batch: Sendable {
+        var tracks: [Song]
+        var fallbackCandidates: [Song]
+        var resolvedSeed: String?
+        var hadCandidates: Bool
+
+        static let empty = Batch(tracks: [], fallbackCandidates: [], resolvedSeed: nil, hadCandidates: false)
+    }
+
+    func loadBatch(
+        existing: [Song],
+        seedSong: Song,
+        attributionSong: Song,
+        resolvedSeed: String?,
+        limit: Int = maxQueuedAutoplay,
+        smartDJ: SmartDJSelection? = nil
+    ) async throws -> Batch {
+        // Never send a local/offline device file as a radio seed, even if a custom
         // AutoplayRadioSource overrides `youtubeSeed(for:)` without filtering local URIs.
-        if smartDJ != nil, seedSong.isDeviceFile { return [] }
-        guard let seed = await source.youtubeSeed(for: seedSong) else { return [] }
+        if seedSong.isDeviceFile || !seedSong.canStartStation { return .empty }
+        let seed: String
+        if let resolvedSeed {
+            seed = resolvedSeed
+        } else if let resolved = await source.youtubeSeed(for: seedSong) {
+            seed = resolved
+        } else {
+            return .empty
+        }
+        guard !seed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .empty }
         let related = try await source.radio(seedVideoId: seed)
+        guard !related.isEmpty else {
+            return Batch(tracks: [], fallbackCandidates: [], resolvedSeed: seed, hadCandidates: false)
+        }
         let candidates = smartDJ?.rank(related) ?? Autoplay2MixRanker.rank(related, seed: seedSong)
-        return QueueBuilder.extend(existing: existing, candidates: candidates, limit: limit).map { song in
+        let tracks = QueueBuilder.extend(existing: existing, candidates: candidates, limit: limit).map { song in
             var tagged = song
             // Always preserve the seed's routing metadata (including for Smart DJ) so stream
             // resolution, history and "Playing from" attribution match Build 23 exactly.
-            tagged.radioName = seedSong.radioName
-            tagged.playbackSource = seedSong.playbackSource
-            tagged.playbackSourceType = seedSong.playbackSourceType
-            tagged.playbackSourceId = seedSong.playbackSourceId
+            tagged.radioName = attributionSong.radioName
+            tagged.playbackSource = attributionSong.playbackSource
+            tagged.playbackSourceType = attributionSong.playbackSourceType
+            tagged.playbackSourceId = attributionSong.playbackSourceId
             return tagged.asQueueEntry(.autoplay)
         }
+        let eligibleFallback = candidates.filter { $0.canStartStation && !$0.isDeviceFile }
+        let fallbackCandidates = eligibleFallback.filter { !$0.isVideo } + eligibleFallback.filter(\.isVideo)
+        return Batch(tracks: tracks, fallbackCandidates: fallbackCandidates, resolvedSeed: seed, hadCandidates: true)
     }
 }
 
@@ -136,6 +177,8 @@ public enum AutoplayPolicy {
     /// permanent background polling.
     public static let emptyRefreshDelay: Duration = .seconds(2)
     public static let maxEmptyRefreshes = 1
+    /// A duplicate-only radio page re-seeds at most once from another eligible related track.
+    public static let maxDuplicateReseeds = 1
 
     /// Whether AutoPlay is on for the music this device is playing.
     ///

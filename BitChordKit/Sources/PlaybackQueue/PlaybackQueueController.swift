@@ -129,6 +129,9 @@ public final class PlaybackQueueController {
     /// Every song AutoPlay has offered or played this session, for "Don't repeat suggestions" once
     /// a song scrolls out of the live queue. Never persisted: a fresh launch is a fresh session.
     @ObservationIgnored private var sessionSongHistory: [Song] = []
+    /// Recently played entries evicted from the live queue (trimmed past ``QueueHistory/maxEntries``
+    /// or consumed manual user-queue rows), bounded so AutoPlay avoids re-offering them.
+    @ObservationIgnored private var recentHistory: [Song] = []
 
     /// - Parameters:
     ///   - settings: shuffle, repeat and AutoPlay are read from and written back to it.
@@ -1028,21 +1031,37 @@ public final class PlaybackQueueController {
         // A real, bounded history rather than old rows merely hidden: see QueueHistory.maxEntries.
         let expired = QueueHistory.trimCount(currentIndex: next.currentIndex)
         if expired > 0 {
-            let head = next.songs[..<expired]
+            let head = Array(next.songs[..<expired])
             next.songs.removeFirst(expired)
             if next.repeatMode == .all {
                 // Repeat-all still means the whole queue: history that has fallen out of the window
                 // rotates to the end instead of being deleted, so it becomes upcoming again in the
                 // same order and the loop can go on indefinitely.
                 next.songs.append(contentsOf: head)
+            } else {
+                recordRecentHistory(head)
             }
             next.currentIndex -= expired
         }
         // Once playback is in the album, the user-queue entries played on the way are gone, so
         // repeat-all only ever loops the album.
         let played = QueueCoordinator.playedUserQueueIndices(timeline: next.songs, currentIndex: next.currentIndex)
-        for index in played.reversed() { next.songs.remove(at: index) }
-        next.currentIndex -= played.count
+        if !played.isEmpty {
+            recordRecentHistory(played.map { next.songs[$0] })
+            for index in played.reversed() { next.songs.remove(at: index) }
+            next.currentIndex -= played.count
+        }
+    }
+
+    private func recordRecentHistory(_ songs: [Song]) {
+        guard !songs.isEmpty else { return }
+        for song in songs {
+            recentHistory.removeAll { QueueBuilder.isSameRecording($0, song) }
+            recentHistory.append(song)
+        }
+        if recentHistory.count > QueueHistory.maxEntries {
+            recentHistory.removeFirst(recentHistory.count - QueueHistory.maxEntries)
+        }
     }
 
     /// Every timeline change: the restart snapshot, and AutoPlay's empty-tail check.
@@ -1107,6 +1126,8 @@ public final class PlaybackQueueController {
     private func loadAutoplayForCurrentTrack() {
         guard autoplayLoader != nil, autoplayWanted() else { return }
         guard let current = state.currentSong else { return }
+        let smartDJActive = smartDJEnabled && smartDJAvailable
+        guard smartDJActive || (current.canStartStation && !current.isDeviceFile) else { return }
         if settings.dontRepeatSuggestions { sessionSongHistory.append(current) }
         let queued = state.upcoming.filter(\.fromAutoplay).count
         let needed = AutoplayLoader.maxQueuedAutoplay - queued
@@ -1120,16 +1141,75 @@ public final class PlaybackQueueController {
         }
     }
 
+    private func deliveryExclusionHistory(smartDJActive: Bool) -> [Song] {
+        var history = recentHistory
+        if settings.dontRepeatSuggestions { history += sessionSongHistory }
+        if smartDJActive { history += smartDJSeen + smartDJSkipped }
+        // Keep the live queue last so QueueBuilder's seed-artist lookup sees state.songs.last.
+        return history + state.songs
+    }
+
+    private func filterForDelivery(
+        _ candidates: [Song],
+        smartDJActive: Bool,
+        latestRatings: [String: LikeStatus]
+    ) -> [Song] {
+        var excluded = deliveryExclusionHistory(smartDJActive: smartDJActive)
+        var filtered: [Song] = []
+        filtered.reserveCapacity(candidates.count)
+        for song in candidates {
+            if smartDJActive, latestRatings[song.videoId] == .dislike { continue }
+            if song.isDeviceFile { continue }
+            if excluded.contains(where: { QueueBuilder.isSameRecording($0, song) }) { continue }
+            excluded.append(song)
+            filtered.append(song)
+        }
+        return filtered
+    }
+
+    private func resolveFallbackSeed(
+        from candidates: [Song],
+        excludingSeedIds: Set<String>,
+        excludingResolvedSeeds: Set<String>,
+        smartDJActive: Bool,
+        latestRatings: [String: LikeStatus],
+        loader: AutoplayLoader
+    ) async -> (song: Song, resolvedSeed: String)? {
+        for candidate in candidates {
+            guard !Task.isCancelled else { return nil }
+            guard candidate.canStartStation, !candidate.isDeviceFile else { continue }
+            guard !excludingSeedIds.contains(candidate.videoId) else { continue }
+            if smartDJActive {
+                if latestRatings[candidate.videoId] == .dislike { continue }
+                if smartDJSkipped.contains(where: { QueueBuilder.isSameRecording($0, candidate) }) { continue }
+            }
+            guard let resolved = await loader.source.youtubeSeed(for: candidate) else { continue }
+            guard !resolved.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            guard !excludingResolvedSeeds.contains(resolved) else { continue }
+            return (candidate, resolved)
+        }
+        return nil
+    }
+
     private func runAutoplayLoad(for current: Song, needed: Int, generation: Int) async {
         defer {
-            if autoplayGeneration == generation { autoplayLoading = false }
+            if autoplayGeneration == generation {
+                autoplayLoading = false
+                autoplayTask = nil
+            }
         }
         guard let autoplayLoader else { return }
         var remaining = needed
         var emptyRefreshesRemaining = AutoplayPolicy.maxEmptyRefreshes
+        var duplicateReseedsRemaining = AutoplayPolicy.maxDuplicateReseeds
+        var didDuplicateReseed = false
+        var triedSeedIds = Set<String>()
+        var triedResolvedSeeds = Set<String>()
+        var pendingFallbackSeed: (song: Song, resolvedSeed: String)?
+        var originalAttributionSong: Song?
         while !Task.isCancelled {
-            guard autoplayGeneration == generation, autoplayWanted(), state.currentSong?.videoId == current.videoId else { return }
-            let existing = settings.dontRepeatSuggestions ? state.songs + sessionSongHistory : state.songs
+            guard autoplayGeneration == generation, autoplayWanted(),
+                  state.currentSong?.queueEntryId == current.queueEntryId else { return }
 
             let smartDJActive = smartDJEnabled && smartDJAvailable
             if smartDJActive, smartDJPendingVibeShift {
@@ -1150,19 +1230,31 @@ public final class PlaybackQueueController {
                 : nil
 
             let seed: Song
-            if let request = smartDJRequest, selection != nil {
-                seed = smartDJRound == 0 ? request : current
+            let preResolvedSeed: String?
+            if let fallback = pendingFallbackSeed {
+                seed = fallback.song
+                preResolvedSeed = fallback.resolvedSeed
+                pendingFallbackSeed = nil
             } else {
-                seed = selection?.seed(current: current, round: smartDJRound) ?? current
+                if let request = smartDJRequest, selection != nil {
+                    seed = smartDJRound == 0 ? request : current
+                } else {
+                    seed = selection?.seed(current: current, round: smartDJRound) ?? current
+                }
+                preResolvedSeed = nil
             }
-            if selection != nil, seed.isDeviceFile { return }
-            let excluded = selection == nil ? existing : existing + smartDJSeen + smartDJSkipped
+            guard seed.canStartStation, !seed.isDeviceFile else { return }
+            triedSeedIds.insert(seed.videoId)
+            let attributionSong = didDuplicateReseed ? (originalAttributionSong ?? seed) : seed
+            let excluded = deliveryExclusionHistory(smartDJActive: smartDJActive)
 
-            var resolved: [Song] = []
+            var batch: AutoplayLoader.Batch?
             do {
-                resolved = try await autoplayLoader.loadTracks(
+                batch = try await autoplayLoader.loadBatch(
                     existing: excluded,
                     seedSong: seed,
+                    attributionSong: attributionSong,
+                    resolvedSeed: preResolvedSeed,
                     limit: remaining,
                     smartDJ: selection
                 )
@@ -1170,34 +1262,64 @@ public final class PlaybackQueueController {
                 TrackLog.w("PlaybackQueue", "autoplay failed", error: error, about: current.videoId)
             }
             guard !Task.isCancelled, autoplayGeneration == generation, autoplayWanted(),
-                  state.currentSong?.videoId == current.videoId else { return }
+                  state.currentSong?.queueEntryId == current.queueEntryId else { return }
 
-            if !resolved.isEmpty {
-                if party.inParty {
-                    // Not into this queue directly: the party's broadcast reconciles every device,
-                    // this one included. A party control is a request, not a write, and the server
-                    // refuses some (a full queue, a party locked to another host); the party's own
-                    // queue is the only confirmation, and a refusal must release the seed or AutoPlay
-                    // sits visibly on and silently idle until the queue moves on.
-                    let landed = await partyAutoplaySupplier?(resolved) ?? false
-                    guard landed else {
-                        TrackLog.w("PlaybackQueue", "party did not take AutoPlay's tracks; releasing the seed to retry", about: current.videoId)
-                        if autoplayGeneration == generation { autoplaySeed = nil }
-                        return
-                    }
-                } else {
-                    if selection != nil {
-                        let latestRatings = smartDJRatings?() ?? [:]
-                        resolved = resolved.filter { song in
-                            latestRatings[song.videoId] != .dislike &&
-                            !song.isDeviceFile &&
-                            !state.songs.contains(where: { QueueBuilder.isSameRecording($0, song) })
-                        }
-                        smartDJRound += 1
-                    }
-                    if !resolved.isEmpty { appendItems(resolved) }
+            if let batch {
+                if let resolvedSeed = batch.resolvedSeed {
+                    triedResolvedSeeds.insert(resolvedSeed)
                 }
-                if settings.dontRepeatSuggestions { sessionSongHistory += resolved }
+                let latestRatings = smartDJActive ? (smartDJRatings?() ?? [:]) : [:]
+                let filtered = filterForDelivery(batch.tracks, smartDJActive: smartDJActive, latestRatings: latestRatings)
+                if !filtered.isEmpty {
+                    if party.inParty {
+                        // Not into this queue directly: the party's broadcast reconciles every device,
+                        // this one included. A party control is a request, not a write, and the server
+                        // refuses some (a full queue, a party locked to another host); the party's own
+                        // queue is the only confirmation, and a refusal must release the seed or AutoPlay
+                        // sits visibly on and silently idle until the queue moves on.
+                        let landed = await partyAutoplaySupplier?(filtered) ?? false
+                        guard !Task.isCancelled, autoplayGeneration == generation, autoplayWanted(),
+                              state.currentSong?.queueEntryId == current.queueEntryId else { return }
+                        guard landed else {
+                            TrackLog.w("PlaybackQueue", "party did not take AutoPlay's tracks; releasing the seed to retry", about: current.videoId)
+                            autoplaySeed = nil
+                            return
+                        }
+                        if settings.dontRepeatSuggestions { sessionSongHistory += filtered }
+                    } else {
+                        if smartDJActive { smartDJRound += 1 }
+                        if settings.dontRepeatSuggestions { sessionSongHistory += filtered }
+                        appendItems(filtered)
+                    }
+                    return
+                }
+
+                if batch.hadCandidates {
+                    if duplicateReseedsRemaining > 0 {
+                        duplicateReseedsRemaining -= 1
+                        let fallback = await resolveFallbackSeed(
+                            from: batch.fallbackCandidates,
+                            excludingSeedIds: triedSeedIds,
+                            excludingResolvedSeeds: triedResolvedSeeds,
+                            smartDJActive: smartDJActive,
+                            latestRatings: latestRatings,
+                            loader: autoplayLoader
+                        )
+                        guard !Task.isCancelled, autoplayGeneration == generation, autoplayWanted(),
+                              state.currentSong?.queueEntryId == current.queueEntryId else { return }
+                        if let fallback {
+                            if originalAttributionSong == nil { originalAttributionSong = attributionSong }
+                            didDuplicateReseed = true
+                            pendingFallbackSeed = fallback
+                            if smartDJActive { smartDJRound += 1 }
+                            continue
+                        }
+                    }
+                    return
+                }
+
+                if didDuplicateReseed { return }
+            } else if didDuplicateReseed {
                 return
             }
 
@@ -1211,7 +1333,7 @@ public final class PlaybackQueueController {
                 return
             }
             remaining = AutoplayLoader.maxQueuedAutoplay
-            if selection != nil { smartDJRound += 1 }
+            if smartDJActive { smartDJRound += 1 }
         }
     }
 
@@ -1333,6 +1455,7 @@ public final class PlaybackQueueController {
         repeatAllStash = []
         repeatAllStashSeed = nil
         sessionSongHistory = []
+        recentHistory = []
         persistedQueueStart = 0
         // In a party the snapshot on disk is the personal queue, which this station doesn't
         // replace (commitRadioQueue won't write the party's): Android cleared it here regardless.
