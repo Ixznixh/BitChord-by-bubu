@@ -101,6 +101,45 @@ final class PlaybackRecoveryEngineTests: EngineTestCase {
         }
     }
 
+    func testAStaleRecoveryCannotStealTheNextRouteOrUndoPause() async throws {
+        let file = try ToneFile.tone(10, in: directory, name: "old-route")
+        for pause in [false, true] {
+            let item = PlayableItem(id: "flap-\(pause)", title: "N", artist: "A", source: .asset {
+                throw URLError(.networkConnectionLost)
+            })
+            let h = harness(queue: [item])
+            var release: CheckedContinuation<Void, Never>?
+            var calls = 0
+            h.engine.sourceRecovery = { _, _ in
+                calls += 1
+                // A provider which ignores cancellation and delivers its stale answer later.
+                if calls == 1 { await withCheckedContinuation { release = $0 } }
+                return .file(file)
+            }
+            h.engine.load(item, startingAt: 2, playWhenReady: true)
+            await waitUntil("old route resolving") { release != nil }
+            let obsolete = try XCTUnwrap(h.engine.networkRetryTask)
+            let generation = h.engine.loadGeneration
+            h.engine.setNetworkAvailable(false)
+            h.engine.seek(to: 4)
+            if pause { h.engine.pause() }
+            h.engine.setNetworkAvailable(true)
+            release?.resume()
+            await obsolete.value
+            if pause {
+                XCTAssertEqual(h.engine.loadGeneration, generation)
+                XCTAssertNil(h.engine.networkRetryTask)
+                XCTAssertFalse(h.engine.playWhenReady)
+                XCTAssertEqual(calls, 1)
+            } else {
+                await waitUntil("new route owns the retry") { h.engine.isPlaying && h.engine.position >= 3.9 }
+                XCTAssertEqual(h.engine.loadGeneration, generation + 1)
+                XCTAssertEqual(calls, 2)
+            }
+            XCTAssertNil(h.engine.networkRetry)
+        }
+    }
+
     func testChangingConnectivityAloneDoesNotReopenBufferedAudio() async throws {
         let item = try tone(12, name: "buffered-drop")
         let h = harness(queue: [item])

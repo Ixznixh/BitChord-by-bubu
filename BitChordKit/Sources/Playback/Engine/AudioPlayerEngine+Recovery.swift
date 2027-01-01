@@ -112,8 +112,17 @@ extension AudioPlayerEngine {
         networkRetryTask = Task { [weak self] in
             // A second failed request backs off rather than exhausting the item during a handoff.
             let delay = RecoveryLedger.recoveryDelay * Double(retry.attempt)
-            guard (try? await Task.sleep(for: .seconds(delay))) != nil, !Task.isCancelled, let self,
-                  self.mayResumeNetworkRetry(item.id, generation: retry.generation) else { return }
+            guard (try? await Task.sleep(for: .seconds(delay))) != nil, !Task.isCancelled, let self else { return }
+            // If the deck recovered by itself, release the parked state too. A cancelled task
+            // must never clear the next route's retry, even if it has the same load generation.
+            defer {
+                if !Task.isCancelled, self.networkRetry?.generation == retry.generation {
+                    self.networkRetryTask = nil
+                    self.networkRetry = nil
+                    self.updatePlayingState()
+                }
+            }
+            guard self.mayResumeNetworkRetry(item.id, generation: retry.generation) else { return }
             let replacement = try? await self.sourceRecovery?(item, .retry(attempt: retry.attempt, networkFault: true))
             guard !Task.isCancelled, self.mayResumeNetworkRetry(item.id, generation: retry.generation) else { return }
             var reopened = item
@@ -125,7 +134,8 @@ extension AudioPlayerEngine {
 
     private func mayResumeNetworkRetry(_ id: String, generation: Int) -> Bool {
         networkAvailable && networkRetry?.generation == generation && loadGeneration == generation &&
-            currentItem?.id == id && playWhenReady && !hasEnded && !isLoadingItem && !active.isPlaying
+            currentItem?.id == id && playWhenReady && !hasEnded && !isLoadingItem &&
+            (active.current == nil || !active.isPlaying)
     }
 
     private func recordFailure(item: PlayableItem, error: Error, at position: TimeInterval) {
@@ -137,7 +147,8 @@ extension AudioPlayerEngine {
         case .stream, .resolvedAsset: remoteFactory = true
         case .asset, .file: remoteFactory = false
         }
-        let networkFault = verdict == nil && (RecoveryLedger.isNetworkFault(error) || (!networkAvailable && remoteFactory))
+        let networkFault = verdict == nil && (RecoveryLedger.isNetworkFault(error) ||
+            (!networkAvailable && remoteFactory && !RecoveryLedger.isSystemFault(error)))
         if networkFault, !playWhenReady {
             // A paused restore may still fail an open. Do not advance it behind the listener's back.
             isLoadingItem = false

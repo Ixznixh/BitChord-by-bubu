@@ -26,6 +26,19 @@ final class StreamingBufferPolicyTests: XCTestCase {
         XCTAssertEqual(policy.pressure, .normal)
     }
 
+    func testPreloadRetryWaitsForRecoveryEvenWithSixSecondsInHand() {
+        var policy = StreamingBufferPolicy()
+        XCTAssertFalse(policy.permitsPreloadRetry(ahead: 7, rate: 2, complete: false))
+        XCTAssertTrue(policy.permitsPreloadRetry(ahead: 7, rate: 1, complete: false))
+        policy.stalled(at: 0)
+        XCTAssertFalse(policy.permitsPreloadRetry(ahead: 7, rate: 1, complete: false))
+        policy.stalled(at: 2)
+        XCTAssertFalse(policy.permitsPreloadRetry(ahead: 11, rate: 1, complete: false))
+        policy.observe(at: 3, position: 30, ahead: 12, rate: 1, complete: false)
+        XCTAssertTrue(policy.permitsPreloadRetry(ahead: 12, rate: 1, complete: false))
+        XCTAssertTrue(policy.permitsPreloadRetry(ahead: 1, rate: 1, complete: true))
+    }
+
     func testDuplicateStallNotificationsAndTimeSpentPausedDoNotEscalate() {
         var policy = StreamingBufferPolicy()
         policy.stalled(at: 1)

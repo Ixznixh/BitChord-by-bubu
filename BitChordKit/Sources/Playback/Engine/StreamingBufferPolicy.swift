@@ -57,6 +57,11 @@ struct StreamingBufferPolicy {
         }
     }
 
+    /// A single buffer burst is not proof the link can support a second request.
+    func permitsPreloadRetry(ahead: TimeInterval, rate: Double, complete: Bool) -> Bool {
+        pressure == .normal && rate > 0 && ahead > 0 && (complete || ahead >= 6 * rate)
+    }
+
     func threshold(start: TimeInterval, resume: TimeInterval, rebuffering: Bool, rate: Double) -> TimeInterval {
         let baseline = rebuffering ? resume : start
         guard pressure != .normal else { return baseline }

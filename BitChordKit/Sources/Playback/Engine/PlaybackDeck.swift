@@ -895,8 +895,8 @@ final class PlaybackDeck: TransitionDeck {
         guard let entry = current, !isHeldForBytes, failure == nil, pendingSeek == nil else { return false }
         if entry.asset.url.isFileURL { return true }
         let ahead = loadedAhead(of: entry)
-        return ahead >= 6 * Double(rate) || (!entry.isStillArriving && ahead > 0 &&
-            (entry.effectiveEnd.map { position + ahead >= $0 - 0.1 } ?? false))
+        let complete = !entry.isStillArriving && (entry.effectiveEnd.map { position + ahead >= $0 - 0.1 } ?? false)
+        return bufferPolicy.permitsPreloadRetry(ahead: ahead, rate: Double(rate), complete: complete)
     }
 
     /// Seconds loaded past the playhead; 0 when nothing is loaded there.
