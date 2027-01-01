@@ -381,8 +381,9 @@ public final class AudioStreamCache: Sendable {
 
     /// Gets every byte of `key` onto disk now (no delay, no retries). True when it's all there.
     @discardableResult
-    public func cacheCompletely(_ key: AudioCacheKey, source: any AudioRangeDataSource) async -> Bool {
-        (try? await readAhead.cacheWholeOnce(key, source: source, onlyWhileTarget: false)) ?? false
+    public func cacheCompletely(_ key: AudioCacheKey, source: any AudioRangeDataSource,
+                                whileAllowed: (@Sendable () async -> Bool)? = nil) async -> Bool {
+        (try? await readAhead.cacheWholeOnce(key, source: source, onlyWhileTarget: false, whileAllowed: whileAllowed)) ?? false
     }
 
     // MARK: Inspecting

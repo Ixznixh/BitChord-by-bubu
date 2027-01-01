@@ -269,6 +269,25 @@ private final class FixedPlanner: TransitionPlanning {
 }
 
 final class AudioCacheRenditionsTests: XCTestCase {
+    func testAnalysisHeadUsesTheSameCappedRenditionAsPlayback() async throws {
+        let directory = makeTemporaryDirectory(self)
+        let cache = try makeTestCache(in: directory)
+        let key = AudioCacheKey.youtubePlayback(videoId: "analysis001", maxKbps: 64)
+        let provider = AudioCacheRenditions(cache: cache, linkDirectory: directory.appending(path: "links"), headSource: { _ in
+            (key, InMemoryAudioSource(data: Data(repeating: 42, count: 4096), mimeType: "audio/mp4"))
+        })
+        provider.requestAnalysisHead(for: try XCTUnwrap(URL(string: "bitchord://watch?v=analysis001")))
+        let deadline = ContinuousClock.now + .seconds(5)
+        var filled = false
+        while !filled, ContinuousClock.now < deadline {
+            filled = await cache.isFullyCached(key)
+            if !filled { try await Task.sleep(for: .milliseconds(30)) }
+        }
+        XCTAssertTrue(filled)
+        let normal = await cache.cachedPrefixBytes(of: .youtube(videoId: key.trackID))
+        XCTAssertEqual(normal, 0, "a later uncapped play must not read a low-bitrate prefix")
+    }
+
     func testACachedRenditionIsLinkedAsAnAudioFileTheAnalyzerCanDecode() async throws {
         let directory = makeTemporaryDirectory(self)
         let cache = try AudioStreamCache(configuration: .init(directory: directory.appending(path: "cache"), minimumFreeBytes: 0,
@@ -2831,6 +2850,60 @@ final class FileRangeProtocol: URLProtocol, @unchecked Sendable {
 final class ReadAheadWiringTests: XCTestCase {
     private func makeHarness(cache: AudioStreamCache) -> PlayerHarness {
         PlayerHarness(test: self, cache: cache, session: FileRangeProtocol.session(), canSubstitute: { _ in false })
+    }
+
+    func testAdaptiveRequestsWaitForSustainedPressureAndUseSeparateReadAheadBytes() async throws {
+        let settings = makeTestSettings()
+        settings.adaptiveStreaming = true
+        settings.directSourceStream = .off
+        settings.audioQualityCellular = .high
+        let network = FakeNetworkStatusProvider(.cellular)
+        let ceiling = PlaybackQualityCeiling(settings: settings, network: network)
+        let cache = try makeTestCache(in: makeTemporaryDirectory(self))
+        let h = PlayerHarness(test: self, settings: settings, cache: cache, canSubstitute: { _ in false },
+                              request: { ceiling.currentRequest })
+        h.player.followAdaptiveStreaming(ceiling)
+        let song = try h.song("adaptive001", origin: .youtube)
+        let normal = AudioCacheKey.youtube(videoId: song.videoId)
+        h.player.applyBufferPressure(.low, to: ceiling)
+        XCTAssertEqual(h.factory.prefetchItems(for: [song]).first?.key, normal)
+        h.player.applyBufferPressure(.sustained, to: ceiling)
+        XCTAssertEqual(ceiling.currentRequest.maxKbps, 64)
+        XCTAssertEqual(h.factory.prefetchItems(for: [song]).first?.key,
+                       .youtubePlayback(videoId: song.videoId, maxKbps: 64))
+        h.player.applyBufferPressure(.normal, to: ceiling)
+        h.player.applyBufferPressure(.low, to: ceiling)
+        XCTAssertTrue(ceiling.hasAdaptiveLimit, "a short recovery must not bounce the quality")
+        h.player.applyBufferPressure(.normal, to: ceiling, restoreAfter: .zero)
+        await waitUntil("quality restored after stable delivery") { !ceiling.hasAdaptiveLimit }
+        XCTAssertEqual(h.factory.prefetchItems(for: [song]).first?.key, normal)
+        h.player.applyBufferPressure(.sustained, to: ceiling)
+        settings.adaptiveStreaming = false
+        await waitUntil("turning the switch off restores the saved ceiling") { !ceiling.hasAdaptiveLimit }
+        XCTAssertEqual(settings.audioQualityCellular, .high)
+        XCTAssertEqual(ceiling.effectiveQuality, .high)
+    }
+
+    func testTheNetworkMonitorWakesAnOfflineOpenAtItsPosition() async throws {
+        let network = FakeNetworkStatusProvider(.offline)
+        let h = PlayerHarness(test: self, network: network)
+        let file = try TestAudio.tone(seconds: 10, format: .m4a, in: h.directory, name: "resume-network")
+        let item = PlayableItem(id: "resume-network", title: "Song", artist: "Artist", source: .asset {
+            throw URLError(.notConnectedToInternet)
+        })
+        var retries = 0
+        h.engine.sourceRecovery = { _, _ in
+            retries += 1
+            return .file(file)
+        }
+        h.engine.load(item, startingAt: 3, playWhenReady: true)
+        await waitUntil("offline failure waits") { h.engine.lastError != nil && h.engine.isBuffering }
+        XCTAssertEqual(retries, 0)
+        network.send(.wifi)
+        network.send(.cellular)
+        await waitUntil("audio resumes") { h.engine.isPlaying && h.engine.position >= 2.9 }
+        XCTAssertEqual(retries, 1)
+        XCTAssertEqual(h.engine.currentItem?.id, item.id)
     }
 
     private func waitForFullCache(_ cache: AudioStreamCache, _ key: AudioCacheKey, timeout: TimeInterval = 15) async -> Bool {

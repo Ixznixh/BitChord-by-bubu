@@ -60,7 +60,7 @@ final class VersionAlignmentService {
     private let cache: AudioStreamCache?
     private let renditions: AudioCacheRenditions?
     /// YouTube's own copy of a video id, as a byte source for the cache.
-    private let headSource: @Sendable (String) -> (any AudioRangeDataSource)?
+    private let headSource: AudioCacheRenditions.HeadSource
     /// YouTube's stream for a video id, for when nothing is cached.
     private let remoteStream: @Sendable (String) async -> ResolvedStream?
     /// The measurement per pair, with the token its founder opened it under: a second switch to
@@ -76,7 +76,7 @@ final class VersionAlignmentService {
         aligner: VersionAudioAligner,
         cache: AudioStreamCache?,
         renditions: AudioCacheRenditions?,
-        headSource: @escaping @Sendable (String) -> (any AudioRangeDataSource)?,
+        headSource: @escaping AudioCacheRenditions.HeadSource,
         remoteStream: @escaping @Sendable (String) async -> ResolvedStream?
     ) {
         self.aligner = aligner
@@ -156,8 +156,8 @@ final class VersionAlignmentService {
     /// on the device, which needs nothing).
     private func head(of song: Song) async -> Bool {
         if PlaybackSourceFactory.localFileURL(of: song) != nil { return true }
-        guard let cache, let source = headSource(song.videoId) else { return false }
-        let ready = await cache.awaitAnalysisHead(for: .youtube(videoId: song.videoId), source: source, timeout: Self.headTimeout)
+        guard let cache, let head = headSource(song.videoId) else { return false }
+        let ready = await cache.awaitAnalysisHead(for: head.key, source: head.source, timeout: Self.headTimeout)
         if let renditions, let watch = URL(string: "bitchord://watch?v=\(song.videoId)") {
             _ = await renditions.refresh(trackID: AudioCacheRenditions.trackID(of: watch) ?? song.videoId)
         }

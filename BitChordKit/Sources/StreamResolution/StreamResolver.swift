@@ -67,16 +67,17 @@ public actor StreamResolver {
     private struct ResolveKey: Hashable, Sendable {
         let videoId: String
         let preferDolby: Bool
+        let maxKbps: Int
     }
 
-    /// Stream URLs already resolved, keyed by videoId and Dolby preference — and, since only
+    /// Stream URLs already resolved, keyed by videoId, quality ceiling and Dolby preference — and, since only
     /// probed URLs are stored, already known good rather than merely recent.
     private var recent: [ResolveKey: Remembered] = [:]
     /// Tracks that failed for a reason retrying cannot fix, and since when. This is what turns a
     /// track stuck in BUFFERING while every retry layer re-walks the catalog back into a failure
     /// that happens once.
     private var unplayable: [String: Verdict] = [:]
-    /// One walk per videoId + Dolby preference at a time.
+    /// Only callers requesting the same rendition can share an in-flight resolve.
     private var inFlight: [ResolveKey: SharedWalk<ResolvedYouTubeStream>] = [:]
     private var sessionGeneration = 0
     private var routeGeneration = 0
@@ -126,7 +127,8 @@ public actor StreamResolver {
         Task { [weak self] in
             await networkBlock.setRecoveryProbe { [weak self] videoId in
                 guard YouTubeVideoId.isValid(videoId), let self else { return }
-                let key = ResolveKey(videoId: videoId, preferDolby: self.configuration.preferDolby())
+                let key = ResolveKey(videoId: videoId, preferDolby: self.configuration.preferDolby(),
+                                     maxKbps: self.configuration.playbackCeilingKbps())
                 _ = try? await self.coalescedResolve(key)
             }
         }
@@ -158,6 +160,12 @@ public actor StreamResolver {
     /// Results are held briefly: resolving is the slow part of starting a track, and the player
     /// asks again for every re-open.
     public func resolve(_ videoId: String) async throws -> ResolvedYouTubeStream {
+        try await resolve(videoId, maxKbps: configuration.playbackCeilingKbps())
+    }
+
+    /// Snapshot the request's ceiling for the entire open, including a URL refresh. Reading it
+    /// again after an await can put a different bitrate into the cache entry already in use.
+    public func resolve(_ videoId: String, maxKbps: Int) async throws -> ResolvedYouTubeStream {
         guard YouTubeVideoId.isValid(videoId) else { throw StreamResolutionError.invalidVideoId(videoId) }
         let route = configuration.networkKey()
         if route != lastNetworkKey {
@@ -180,7 +188,7 @@ public actor StreamResolver {
             }
         }
         await networkBlock.setRecoveryVideoId(videoId)
-        let key = ResolveKey(videoId: videoId, preferDolby: configuration.preferDolby())
+        let key = ResolveKey(videoId: videoId, preferDolby: configuration.preferDolby(), maxKbps: maxKbps)
         if let cached = freshRemembered(key) { return cached }
 
         // A verdict, not a failure: asking again cannot change the answer, so every caller after
@@ -362,7 +370,7 @@ public actor StreamResolver {
             let result: Result<ResolvedYouTubeStream, Error>
             do {
                 let stream = try await self.resolveUncached(
-                    key.videoId, preferDolby: key.preferDolby,
+                    key.videoId, preferDolby: key.preferDolby, maxKbps: key.maxKbps,
                     generation: generation, routeGeneration: routeGen, successEpoch: walkSuccessEpoch
                 )
                 // Only cache when both session/preference and route generations still match; still
@@ -394,22 +402,24 @@ public actor StreamResolver {
     static let embeddedWarmUpRetries = 5
     static let embeddedWarmUpInterval: TimeInterval = 1.5
 
-    private func resolveUncached(_ videoId: String, preferDolby: Bool, generation: Int, routeGeneration routeGen: Int, successEpoch walkSuccessEpoch: Int) async throws -> ResolvedYouTubeStream {
+    private func resolveUncached(_ videoId: String, preferDolby: Bool, maxKbps: Int, generation: Int,
+                                 routeGeneration routeGen: Int, successEpoch walkSuccessEpoch: Int) async throws -> ResolvedYouTubeStream {
         do {
-            return try await resolveWithPreference(videoId, preferDolby: preferDolby, generation: generation, routeGeneration: routeGen, successEpoch: walkSuccessEpoch)
+            return try await resolveWithPreference(videoId, preferDolby: preferDolby, maxKbps: maxKbps, generation: generation, routeGeneration: routeGen, successEpoch: walkSuccessEpoch)
         } catch StreamResolutionError.noPlayableStream where preferDolby {
             if let until = offlineUntil, now() < until {
                 throw StreamResolutionError.noPlayableStream(detail: "offline (cooling down)")
             }
             streamLog.warning("Dolby/multichannel walk failed for \(videoId, privacy: .public); retrying with stereo AAC")
-            return try await resolveWithPreference(videoId, preferDolby: false, generation: generation, routeGeneration: routeGen, successEpoch: walkSuccessEpoch)
+            return try await resolveWithPreference(videoId, preferDolby: false, maxKbps: maxKbps, generation: generation, routeGeneration: routeGen, successEpoch: walkSuccessEpoch)
         }
     }
 
-    private func resolveWithPreference(_ videoId: String, preferDolby: Bool, generation: Int, routeGeneration routeGen: Int, successEpoch walkSuccessEpoch: Int) async throws -> ResolvedYouTubeStream {
+    private func resolveWithPreference(_ videoId: String, preferDolby: Bool, maxKbps: Int, generation: Int,
+                                       routeGeneration routeGen: Int, successEpoch walkSuccessEpoch: Int) async throws -> ResolvedYouTubeStream {
         let started = now()
         let selection = StreamSelection.playback(
-            maxKbps: configuration.playbackCeilingKbps(),
+            maxKbps: maxKbps,
             preferDolby: preferDolby
         )
         if let delay = configuration.hedgeDelay,

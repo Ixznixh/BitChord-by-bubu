@@ -1471,6 +1471,28 @@
         }
       }
     },
+    "adaptive_streaming": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adaptive streaming"
+          }
+        }
+      }
+    },
+    "adaptive_streaming_subtitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "If audio keeps buffering, try a lower bitrate on the next song or retry. Your saved quality and downloads won’t change."
+          }
+        }
+      }
+    },
     "add_account": {
       "extractionState": "manual",
       "localizations": {

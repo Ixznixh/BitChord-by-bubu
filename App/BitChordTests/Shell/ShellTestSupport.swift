@@ -258,6 +258,7 @@ struct PlayerHarness {
         request: @escaping @Sendable () -> StreamRequest = { .playback(.lossless) },
         streams: (any StreamResolving)? = nil,
         youTube: (any StreamResolving)? = nil,
+        network: (any NetworkStatusProviding)? = nil,
         facts: StreamFactsBook = StreamFactsBook()
     ) {
         let settings = settings ?? makeTestSettings()
@@ -280,7 +281,8 @@ struct PlayerHarness {
         // Refusals of this test's own, never another's.
         factory.streamChoice = StreamChoice()
         factory.canSubstitute = canSubstitute
-        self.player = PlayerController(engine: engine, queue: queue, settings: settings, sources: factory, likeState: LikeState(), processors: processors)
+        self.player = PlayerController(engine: engine, queue: queue, settings: settings, sources: factory,
+                                       likeState: LikeState(), processors: processors, network: network)
         self.engine = engine
         self.queue = queue
         self.resolver = resolver

@@ -172,7 +172,9 @@ actor AudioCacheReadAhead {
     }
 
     /// True once every range of `key` is on disk.
-    func cacheWholeOnce(_ key: AudioCacheKey, source: any AudioRangeDataSource, onlyWhileTarget: Bool) async throws -> Bool {
+    func cacheWholeOnce(_ key: AudioCacheKey, source: any AudioRangeDataSource, onlyWhileTarget: Bool,
+                        whileAllowed: (@Sendable () async -> Bool)? = nil) async throws -> Bool {
+        if let whileAllowed, !(await whileAllowed()) { return false }
         let total = try await store.contentInfo(for: key, source: source).contentLength
         var position: Int64 = 0
         var sawUncommitted = false
@@ -184,6 +186,9 @@ actor AudioCacheReadAhead {
             let length = min(Self.chunkBytes, total - position)
             if await store.cachedBytes(key, position: position, length: length) < length {
                 if await store.availableBytes(key, position: position, length: length) < length {
+                    // Only speculative completion waits here. Live resource-loader reads never do.
+                    if let whileAllowed, !(await whileAllowed()) { return false }
+                    try Task.checkCancellation()
                     try await fetch(key, range: position..<(position + length), source: source)
                 }
                 if await store.cachedBytes(key, position: position, length: length) < length {

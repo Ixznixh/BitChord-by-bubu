@@ -35,6 +35,34 @@ final class QualityCeilingTests: XCTestCase {
         XCTAssertEqual(ceiling.effectiveQuality, .lossless)
     }
 
+    @MainActor
+    func testAdaptiveLimitIsTemporaryAndCannotReplaceTheListenersCeilings() {
+        let network = FakeNetworkMonitor(.cellular)
+        let settings = AppSettings(defaults: makeEphemeralDefaults(), credentials: InMemoryCredentialStore())
+        settings.audioQualityWifi = .lossless
+        settings.audioQualityCellular = .high
+        let ceiling = PlaybackQualityCeiling(settings: settings, network: network)
+        ceiling.setAdaptiveLimit(true)
+        XCTAssertEqual(ceiling.currentRequest.maxKbps, 64)
+        XCTAssertEqual(ceiling.currentRequest.permittedSources, [.youtube])
+        XCTAssertEqual(settings.audioQualityCellular, .high)
+        ceiling.setInParty(true)
+        XCTAssertEqual(ceiling.effectiveQuality, .high)
+        ceiling.setInParty(false)
+        network.send(.offline)
+        XCTAssertEqual(ceiling.effectiveQuality, .lossless)
+        network.send(.wifi)
+        XCTAssertEqual(ceiling.effectiveQuality, .low)
+        ceiling.setAdaptiveLimit(false)
+        XCTAssertEqual(ceiling.effectiveQuality, .lossless)
+        XCTAssertEqual(settings.audioQualityWifi, .lossless)
+
+        let direct = PlaybackQualityCeiling(network: network, directSource: .always)
+        direct.setAdaptiveLimit(true)
+        XCTAssertTrue(direct.currentRequest.waitsForSources)
+        XCTAssertEqual(direct.currentRequest.tier, .lossless)
+    }
+
     func testEachRungAsksForTheRightTier() {
         let network = FakeNetworkMonitor(.wifi)
         let ceiling = PlaybackQualityCeiling(network: network)

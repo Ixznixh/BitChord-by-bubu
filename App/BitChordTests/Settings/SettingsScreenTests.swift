@@ -18,6 +18,13 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertEqual(groups.map(\.header), [L10n.playback])
     }
 
+    func testAdaptiveStreamingIsSearchableBySymptom() {
+        for query in ["adaptive streaming", "weak signal", "slow network"] {
+            let groups = SettingsCatalog.groups(visibility: .init(), search: SettingsSearch(query))
+            XCTAssertTrue(ids(groups).contains(.adaptiveStreaming), query)
+        }
+    }
+
     func testSearchingForTheDirectSourceStreamFindsItByTitleOrByWhatItDoes() {
         for query in ["direct source", "lossless", "fallback"] {
             let groups = SettingsCatalog.groups(visibility: .init(), search: SettingsSearch(query))
@@ -35,7 +42,7 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertEqual(groups.map(\.id), ["account", "audioQuality", "downloads", "playback", "appearance",
                                           "storage", "yourData", "miscellaneous", "language", "advanced"])
         XCTAssertEqual(groups.first?.rows.map(\.id), [.account, .listenTogether])
-        XCTAssertEqual(groups[1].rows.map(\.id), [.source, .onWifi, .onMobileData, .dolbyAtmos, .directSourceStream])
+        XCTAssertEqual(groups[1].rows.map(\.id), [.source, .onWifi, .onMobileData, .adaptiveStreaming, .dolbyAtmos, .directSourceStream])
         XCTAssertEqual(groups[3].rows.last?.id, .equalizer)
         XCTAssertEqual(groups[5].rows.map(\.id), [.songCacheLimit, .smartCacheWifiOnly, .smartTrackBuffering, .clearSongCache, .clearImageCache])
         XCTAssertEqual(groups[6].rows.map(\.id), [.replay, .workOutGenres, .exportData, .importData])

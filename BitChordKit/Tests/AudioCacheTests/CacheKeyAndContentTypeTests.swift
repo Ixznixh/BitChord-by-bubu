@@ -36,6 +36,15 @@ final class CacheKeyAndContentTypeTests: XCTestCase {
         XCTAssertFalse(AudioCacheKey(rawValue: "vi").belongs(toTrack: "vid"))
     }
 
+    func testAPlaybackCapKeepsSeparateBytesWithoutLosingTheDefaultCopy() {
+        let normal = AudioCacheKey.youtubePlayback(videoId: "track", maxKbps: nil)
+        let low = AudioCacheKey.youtubePlayback(videoId: "track", maxKbps: 64)
+        XCTAssertEqual(normal, .youtube(videoId: "track"))
+        XCTAssertNotEqual(normal, low)
+        XCTAssertTrue(low.belongs(toTrack: "track"))
+        XCTAssertNotEqual(low, .youtube(videoId: "track", rendition: "download"))
+    }
+
     func testKeyEncodesAsItsRawString() throws {
         let key = AudioCacheKey.youtube(videoId: "vid", rendition: "hifi")
         let data = try JSONEncoder().encode(key)

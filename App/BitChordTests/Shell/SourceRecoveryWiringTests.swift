@@ -101,6 +101,24 @@ final class SourceRecoveryWiringTests: XCTestCase {
         XCTAssertNil(harness.engine.lastError)
     }
 
+    func testNetworkFallbackUsesASeekMadeAfterTheFailure() async throws {
+        let youTube = FakeStreamResolver()
+        let h = PlayerHarness(test: self, youTube: youTube)
+        let song = try h.song("seekFallback", seconds: 20, origin: .addon)
+        youTube.serve(song.videoId, from: h.directory.appending(path: "seekFallback.m4a"), origin: .youtube)
+        h.player.play([song], startAt: 0)
+        await waitUntil("substitute playing") { h.engine.isPlaying && h.player.currentStream?.origin == .addon }
+        let item = try XCTUnwrap(h.engine.currentItem)
+        let recover = try XCTUnwrap(h.engine.sourceRecovery)
+        h.player.audioPlayerEngine(h.engine, didFail: PlaybackError(itemID: item.id, message: "offline"), willRetry: true)
+        h.engine.seek(to: 7)
+        await waitUntil("moved past the failure checkpoint") { h.engine.isPlaying && h.engine.position >= 6.9 }
+        _ = try await recover(item, .retry(attempt: 1, networkFault: true))
+        await waitUntil("original resumed") { h.engine.isPlaying && h.player.currentStream?.origin == .youtube }
+        XCTAssertGreaterThanOrEqual(h.engine.position, 6.9)
+        XCTAssertEqual(youTube.requestedIds, [song.videoId])
+    }
+
     /// An upgrade's copy that dies is not reopened: the row goes back to YouTube's own at the place
     /// it had reached.
     func testAFailedUpgradeFallsBackToYouTubeWhereItWas() async throws {

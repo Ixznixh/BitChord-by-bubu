@@ -25,6 +25,21 @@ final class StreamResolverTests: XCTestCase {
         XCTAssertEqual(stream.itag, 139)
     }
 
+    func testCappedAndUncappedPlaybackNeverShareTheWrongStream() async throws {
+        let youtube = FakeYouTube()
+        let resolver = youtube.resolver()
+        let normal = try await resolver.resolve(video)
+        let light = try await resolver.resolve(video, maxKbps: 64)
+        let count = youtube.mediaRequests.count
+        let restored = try await resolver.resolve(video)
+        let lightAgain = try await resolver.resolve(video, maxKbps: 64)
+        XCTAssertEqual(normal.itag, 140)
+        XCTAssertEqual(light.itag, 139)
+        XCTAssertEqual(restored.itag, normal.itag)
+        XCTAssertEqual(lightAgain.itag, light.itag)
+        XCTAssertEqual(youtube.mediaRequests.count, count, "each quality reuses its own successful resolve")
+    }
+
     func testInvalidIdsAreRejectedWithoutARequest() async {
         let youtube = FakeYouTube()
         for id in ["content://media/1", "short", "dQw4w9WgXcQ!"] {

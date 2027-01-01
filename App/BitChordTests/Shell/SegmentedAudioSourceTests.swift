@@ -169,6 +169,38 @@ final class SegmentedAudioSourceTests: XCTestCase {
         XCTAssertTrue(whole, "the copy playing is whole")
     }
 
+    @MainActor
+    func testBackgroundCompletionWaitsForPlaybackHeadroom() async throws {
+        let cache = try makeTestCache(in: makeTemporaryDirectory(self))
+        let factory = PlaybackSourceFactory(resolver: FakeStreamResolver(), youTube: nil, cache: cache, facts: StreamFactsBook(),
+                                            request: { .playback(.lossless) }, atmosAllowed: { true })
+        factory.completionDelay = .zero
+        factory.isUnmetered = { true }
+        factory.isPlaying = { _ in true }
+        let key = AudioCacheKey.substitute(videoId: "segmented-pressure", atmosAllowed: true)
+        let source = try await layOut()
+        factory.playingKeys.set(key.rawValue, for: key.trackID, item: key.trackID)
+        let allowed = Locked(false)
+        let asked = Locked(false)
+        factory.permitsBackgroundCompletion = {
+            asked.value = true
+            return allowed.value
+        }
+        factory.completeLater(key, source: source, videoId: key.trackID)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !asked.value, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(asked.value)
+        let early = await cache.cachedPrefixBytes(of: key)
+        XCTAssertEqual(early, 0, "no speculative audio was fetched while the player was waiting")
+        allowed.value = true
+        var whole = false
+        while !whole, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+            whole = await cache.isFullyCached(key)
+        }
+        XCTAssertTrue(whole)
+    }
+
     /// A copy the engine's gapless preload opens ahead of time isn't playing when the delay has
     /// passed: the fetch waits for the row to become current, however long after its open, and
     /// only then fills what is missing.

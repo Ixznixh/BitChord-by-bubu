@@ -43,6 +43,12 @@ public struct AudioCacheKey: Hashable, Comparable, Codable, Sendable, CustomStri
         AudioCacheKey(trackID: videoId, rendition: rendition)
     }
 
+    /// A capped AAC stream must not append bytes to an uncapped copy of the same track.
+    /// Keep the existing plain key for the default stream and for caches from earlier builds.
+    public static func youtubePlayback(videoId: String, maxKbps: Int?) -> AudioCacheKey {
+        .youtube(videoId: videoId, rendition: maxKbps.map { "cap-\($0)" })
+    }
+
     /// A YouTube track served by a substituted source (addon, JioSaavn): `videoId#alt`.
     ///
     /// Split along Dolby Atmos permission (`#alt-noatmos` when Atmos may not play), so a listener

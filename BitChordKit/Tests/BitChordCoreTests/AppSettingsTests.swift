@@ -16,6 +16,20 @@ final class AppSettingsTests: XCTestCase {
         AppSettings(defaults: defaults, credentials: credentials)
     }
 
+    func testAdaptiveStreamingIsOptInAndIndependentOfSavedQuality() {
+        let first = makeSettings()
+        XCTAssertFalse(first.adaptiveStreaming)
+        first.audioQualityWifi = .high
+        first.audioQualityCellular = .medium
+        first.adaptiveStreaming = true
+        let restored = makeSettings()
+        XCTAssertTrue(restored.adaptiveStreaming)
+        XCTAssertEqual(restored.audioQualityWifi, .high)
+        XCTAssertEqual(restored.audioQualityCellular, .medium)
+        restored.adaptiveStreaming = false
+        XCTAssertFalse(makeSettings().adaptiveStreaming)
+    }
+
     func testV111SettingsPersistWithAndroidKeysAndSafeDefaults() {
         let settings = makeSettings()
         XCTAssertTrue(settings.hapticFeedbackEnabled)

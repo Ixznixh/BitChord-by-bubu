@@ -296,6 +296,17 @@ final class OfflineBackupTests: XCTestCase {
                        .youtube(videoId: "v"), "lossless not asked for: YouTube's own")
     }
 
+    func testCappedAudioIsReusableUnderTheMatchingCeilingOrOffline() {
+        let small = AudioCacheKey.youtubePlayback(videoId: "v", maxKbps: 64)
+        let known = [rendition(small)]
+        XCTAssertEqual(PlaybackSourceFactory.cachedCopy(among: known, videoId: "v", pinned: false,
+            wantsLossless: false, atmosAllowed: true, offline: false, maxKbps: 64), small)
+        XCTAssertNil(PlaybackSourceFactory.cachedCopy(among: known, videoId: "v", pinned: false,
+            wantsLossless: true, atmosAllowed: true, offline: false))
+        XCTAssertEqual(PlaybackSourceFactory.cachedCopy(among: known, videoId: "v", pinned: false,
+            wantsLossless: true, atmosAllowed: true, offline: true), small)
+    }
+
     func testAHalfCachedUpgradeIsNotPlayedFromDisk() {
         let known = [rendition(AudioCacheKey(trackID: "v", rendition: "hifi"), whole: false)]
         XCTAssertNil(PlaybackSourceFactory.cachedCopy(among: known, videoId: "v", pinned: false, wantsLossless: true, atmosAllowed: true, offline: true))
@@ -372,6 +383,12 @@ final class OfflineBackupTests: XCTestCase {
         XCTAssertEqual(OfflineBackup.sourceLabel(for: .youtube(videoId: "ytVideo001", rendition: "original"), kindOfConfig: jio), SourceKind.youtube.label)
         XCTAssertEqual(OfflineBackup.sourceLabel(for: .youtube(videoId: "ytVideo001", rendition: "251"), kindOfConfig: jio),
                        SourceKind.youtube.label, "an itag pinned before resolving is YouTube's own copy, as AudioCacheKey.youtube documents")
+        XCTAssertEqual(OfflineBackup.sourceLabel(for: .youtubePlayback(videoId: "ytVideo001", maxKbps: 64), kindOfConfig: jio),
+                       SourceKind.youtube.label)
+        for malformed in ["cap-", "cap-64x", "cap-٦٤"] {
+            XCTAssertEqual(OfflineBackup.sourceLabel(for: .youtube(videoId: "ytVideo001", rendition: malformed), kindOfConfig: jio),
+                           SourceKind.addon.label)
+        }
         XCTAssertEqual(OfflineBackup.sourceLabel(for: .youtube(videoId: "ytVideo001", rendition: "watch"), kindOfConfig: jio),
                        SourceKind.addon.label, "an unrecognised rendition stays an addon")
         XCTAssertEqual(OfflineBackup.sourceLabel(for: .youtube(videoId: "ytVideo001", rendition: "٢٥١"), kindOfConfig: jio),

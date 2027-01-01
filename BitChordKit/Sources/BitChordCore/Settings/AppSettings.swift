@@ -76,6 +76,12 @@ public final class AppSettings {
         didSet { write(.audioQualityCellular, audioQualityCellular.rawValue) }
     }
 
+    /// Allow a temporary lower streaming request when the current buffer keeps draining.
+    /// This is a preference, not a replacement for either saved quality ceiling.
+    public var adaptiveStreaming: Bool = false {
+        didSet { write(.adaptiveStreaming, adaptiveStreaming) }
+    }
+
     /// Allowed duration difference, in seconds, when replacing a playing stream with a source's.
     public var upgradeLengthSlackSeconds: Int = AppSettings.defaultUpgradeLengthSlackSeconds {
         didSet {
@@ -943,6 +949,7 @@ public final class AppSettings {
         migrateSingleQuality()
         audioQualityWifi = readEnum(.audioQualityWifi, default: .lossless)
         audioQualityCellular = readEnum(.audioQualityCellular, default: .lossless)
+        adaptiveStreaming = readBool(.adaptiveStreaming, default: false)
         upgradeLengthSlackSeconds = readInt(.upgradeLengthSlackSeconds, default: Self.defaultUpgradeLengthSlackSeconds)
         migrateDownloadQuality()
         downloadQuality = readEnum(.downloadQuality, default: .lossless)

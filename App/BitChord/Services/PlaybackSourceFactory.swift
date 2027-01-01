@@ -71,6 +71,8 @@ final class PlaybackSourceFactory {
     /// Whether the connection is unmetered: the only one a played segmented copy's missing parts
     /// are fetched on, so the track is whole for its next play and the offline backup.
     var isUnmetered: () -> Bool = { false }
+    /// Optional whole-copy pulls yield to the playing stream, including between cache chunks.
+    var permitsBackgroundCompletion: () -> Bool = { true }
     /// Whether `videoId` is still the track playing.
     var isPlaying: (String) -> Bool = { _ in false }
     /// Whether `videoId` is still in the queue: a copy waiting for its row to become current
@@ -103,10 +105,19 @@ final class PlaybackSourceFactory {
                       ContinuousClock.now < deadline,
                       (try? await Task.sleep(for: .milliseconds(250))) != nil else { return }
             }
-            // Still this copy: an upgrade that swapped another in meanwhile leaves this one unread.
-            guard (try? await Task.sleep(for: delay)) != nil,
-                  let self, self.isUnmetered(), self.isPlaying(videoId), self.playingKeys.key(for: videoId) == key.rawValue else { return }
-            let whole = await cache.cacheCompletely(key, source: source)
+            guard (try? await Task.sleep(for: delay)) != nil else { return }
+            // Recheck before each missing range. A seek, network change or a drained buffer
+            // can make a whole-file transfer inappropriate long after it began.
+            let ready: @MainActor @Sendable () async -> Bool = { [weak self] in
+                while let factory = self, factory.isUnmetered(), factory.isPlaying(videoId),
+                      factory.playingKeys.key(for: videoId) == key.rawValue, !Task.isCancelled {
+                    if factory.permitsBackgroundCompletion() { return true }
+                    guard ContinuousClock.now < deadline,
+                          (try? await Task.sleep(for: .milliseconds(500))) != nil else { return false }
+                }
+                return false
+            }
+            let whole = await cache.cacheCompletely(key, source: source) { await ready() }
             TrackLog.d(Self.logCategory, "segmented copy \(key) \(whole ? "is whole" : "is not whole yet")", about: videoId)
         }
     }
@@ -551,7 +562,7 @@ final class PlaybackSourceFactory {
     /// serves the bytes; a source's answer fills its own key, so YouTube's needn't be deleted.
     nonisolated static func cachedCopy(among known: [AudioCacheRendition], videoId: String, pinned: Bool,
                                        wantsLossless: Bool, atmosAllowed: Bool, offline: Bool,
-                                       asksSourcesFirst: Bool = false) -> AudioCacheKey? {
+                                       asksSourcesFirst: Bool = false, maxKbps: Int? = nil) -> AudioCacheKey? {
         let complete = known.filter { $0.isComplete && playsOffDisk($0.key, pinned: pinned, atmosAllowed: atmosAllowed) }
         let whole = complete.map(\.key)
         var preferred: [AudioCacheKey] = []
@@ -559,7 +570,10 @@ final class PlaybackSourceFactory {
             preferred += [AudioCacheKey(trackID: videoId, rendition: "hifi-2"), AudioCacheKey(trackID: videoId, rendition: "hifi"),
                           .substitute(videoId: videoId, atmosAllowed: atmosAllowed)]
         }
+        // A complete default copy costs no bandwidth. A capped copy is only a streaming
+        // preference while that cap is in force; offline it remains available like any other.
         preferred.append(.youtube(videoId: videoId))
+        if let maxKbps { preferred.append(.youtubePlayback(videoId: videoId, maxKbps: maxKbps)) }
         if let key = preferred.first(where: whole.contains) {
             if asksSourcesFirst, !pinned, !offline, key == .youtube(videoId: videoId) { return nil }
             return key
@@ -626,7 +640,8 @@ final class PlaybackSourceFactory {
                     let known = await cache.renditions(ofTrack: song.videoId)
                     cachedKey = PlaybackSourceFactory.cachedCopy(
                         among: known, videoId: song.videoId, pinned: pinned,
-                        wantsLossless: wanted.wantsLossless, atmosAllowed: atmos, offline: isOffline(), asksSourcesFirst: asksFirst)
+                        wantsLossless: wanted.wantsLossless, atmosAllowed: atmos, offline: isOffline(),
+                        asksSourcesFirst: asksFirst, maxKbps: wanted.maxKbps)
                     if cachedKey == nil, asksFirst, known.contains(where: { $0.isComplete && $0.key == .youtube(videoId: song.videoId) }) {
                         TrackLog.d(PlaybackSourceFactory.logCategory, "'\(song.title)': YouTube's copy is whole on disk; the ranked sources are asked first (Always)",
                                    about: song.videoId)
@@ -754,6 +769,7 @@ final class PlaybackSourceFactory {
                 TrackLog.d(PlaybackSourceFactory.logCategory, "resolved '\(song.title)' in \(TrackLog.ms(since: started))ms: \(picked.origin) \(picked.format.summary)"
                     + (picked.belowRequest ? " (below request)" : ""), about: song.videoId)
             }
+            try Task.checkCancellation()
             var stamped = picked
             if refind != nil, stamped.origin != .youtube {
                 // A copy found ahead counts as expired past its freshness, so the byte source finds
@@ -818,7 +834,7 @@ final class PlaybackSourceFactory {
             let refresh: HTTPAudioSource.Resolver?
             switch stream.origin {
             case .youtube:
-                key = .youtube(videoId: song.videoId)
+                key = .youtubePlayback(videoId: song.videoId, maxKbps: wanted.maxKbps)
                 if let youTube {
                     refresh = { try await youTube.resolveStream(for: song, request: wanted) }
                 } else {
@@ -934,7 +950,7 @@ final class PlaybackSourceFactory {
                   savedFile(song) == nil,
                   !isPinnedToOriginal(song.videoId) else { return nil }
             defer { isNext = false }
-            let key = AudioCacheKey.youtube(videoId: song.videoId)
+            let key = AudioCacheKey.youtubePlayback(videoId: song.videoId, maxKbps: request.maxKbps)
             // Where the open reads the sources' copy.
             let copyKey = AudioCacheKey.substitute(videoId: song.videoId, atmosAllowed: atmos)
             let refused = streamChoice.substitutesRefused(for: song.videoId)

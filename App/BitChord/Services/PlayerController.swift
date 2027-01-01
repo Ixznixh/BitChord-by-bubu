@@ -149,6 +149,8 @@ final class PlayerController {
     /// Background whole-track caching task for the active song when Smart Track Buffering is on.
     @ObservationIgnored private var currentTrackBufferTask: Task<Void, Never>?
     @ObservationIgnored private var networkTask: Task<Void, Never>?
+    private var networkAllowsSpeculation = true
+    @ObservationIgnored private var adaptiveRestoreTask: Task<Void, Never>?
     /// How long after a track starts the partial add-on copies behind it are dropped (Android's
     /// `FOREIGN_CACHE_PURGE_DELAY_MS`): long enough for a crossfade to be done with the outgoing
     /// track, and for a run of skips to come to rest.
@@ -199,17 +201,24 @@ final class PlayerController {
             // A lossless copy that began with no figure plays with no tap: this gives it one.
             self.engine.audioProcessingDidChange()
         }
+        sources.permitsBackgroundCompletion = { [weak self] in
+            guard let self else { return false }
+            return self.engine.isPlaying && !self.deferSpeculativeCache
+        }
         bindSettings()
         bindQueue()
         bindMusicOnlyConversion()
         if let network {
-            let initial = network.status.isOnline
+            let status = network.status
+            let initial = status.isOnline
+            networkAllowsSpeculation = initial && !status.isConstrained
             engine.setNetworkAvailable(initial)
             let updates = network.statusUpdates()
             networkTask = Task { [weak self] in
                 var wasOnline = initial
                 for await status in updates {
                     guard !Task.isCancelled, let self else { return }
+                    self.networkAllowsSpeculation = status.isOnline && !status.isConstrained
                     self.engine.setNetworkAvailable(status.isOnline)
                     if !wasOnline, status.isOnline, !self.isInParty {
                         self.queue.retryAutoplayIfNeeded()
@@ -225,6 +234,8 @@ final class PlayerController {
     func shutdown() async {
         networkTask?.cancel()
         networkTask = nil
+        adaptiveRestoreTask?.cancel()
+        adaptiveRestoreTask = nil
         trackers.forEach { $0.cancel() }
         trackers.removeAll()
         queue.onCurrentItemChange = nil
@@ -895,17 +906,20 @@ final class PlayerController {
     /// and the switch is a new engine item, so it doesn't spend the retries YouTube's copy may need.
     /// False leaves the failure to the ordinary retry.
     private func fellBackToYouTube(_ item: PlayableItem, reason: RecoveryReason) async -> Bool {
-        guard case .retry = reason, let song = currentSong, sources.engineItemID(for: song) == item.id,
+        guard case .retry(_, let networkFault) = reason, let song = currentSong, sources.engineItemID(for: song) == item.id,
               sources.diedAboveYouTube(item) else { return false }
-        let position = failedAt.flatMap { $0.itemID == item.id ? $0.position : nil } ?? engine.position
+        // Cache cleanup can suspend. Do not change the row's source until this recovery still
+        // owns it, or a cancelled route can leave the replacement tagged on the wrong entry.
+        _ = await sources.recoveredSource(for: item, reason: reason)
+        guard !Task.isCancelled, engine.currentItem?.id == item.id,
+              sources.engineItemID(for: song) == item.id else { return true }
+        let captured = failedAt.flatMap { $0.itemID == item.id ? $0.position : nil }
+        // A seek while offline supersedes the failure checkpoint, even on a source fallback.
+        let position = networkFault ? engine.position : (captured ?? engine.position)
         DebugLog.w("Player", "'\(song.title)' failed on a higher-quality source; falling back to YouTube audio")
         qualityUpgrades?.forget(song)
         qualityUpgrades?.upgrade.refuseUpgrades(song.videoId)
         sources.fallBackToYouTube(song)
-        // The same cache discard a retry makes, before the reopen.
-        _ = await sources.recoveredSource(for: item, reason: reason)
-        // A skip meanwhile took the engine elsewhere: the refusal stands, nothing is reopened.
-        guard !Task.isCancelled, engine.currentItem?.id == item.id else { return true }
         currentStream = nil
         engine.load(sources.item(for: song), startingAt: position, playWhenReady: nil)
         return true
@@ -995,6 +1009,40 @@ final class PlayerController {
         engine.load(sources.item(for: song), startingAt: start, playWhenReady: play)
     }
 
+    func followAdaptiveStreaming(_ ceiling: PlaybackQualityCeiling) {
+        trackers.append(ChangeTracker.track({ [weak self] () -> PlaybackBufferPressure? in
+            guard let self, self.settings.adaptiveStreaming, !self.isInParty,
+                  self.settings.directSourceStream != .always else { return nil }
+            let pressure = self.engine.bufferPressure
+            // Time spent paused, waiting for a path or reopening is not healthy delivery.
+            if pressure == .normal, self.engine.isBuffering || (!self.engine.isPlaying && self.engine.currentItem != nil) {
+                return .low
+            }
+            return pressure
+        }) { [weak self] pressure in
+            self?.applyBufferPressure(pressure, to: ceiling)
+        })
+    }
+
+    /// Only future opens and unavoidable retries see this temporary limit. Never replace a
+    /// healthy item or an already prepared next track merely to change its quality.
+    func applyBufferPressure(_ pressure: PlaybackBufferPressure?, to ceiling: PlaybackQualityCeiling,
+                             restoreAfter delay: Duration = .seconds(30)) {
+        adaptiveRestoreTask?.cancel()
+        adaptiveRestoreTask = nil
+        switch pressure {
+        case nil: ceiling.setAdaptiveLimit(false)
+        case .sustained: ceiling.setAdaptiveLimit(true)
+        case .low: break // An isolated stall neither lowers quality nor confirms recovery.
+        case .normal:
+            guard ceiling.hasAdaptiveLimit else { return }
+            adaptiveRestoreTask = Task { [weak ceiling] in
+                guard (try? await Task.sleep(for: delay)) != nil, !Task.isCancelled else { return }
+                ceiling?.setAdaptiveLimit(false)
+            }
+        }
+    }
+
     private func bindQueue() {
         // Any edit can change what follows the current track: the engine asks again, and the
         // cache reads ahead for the new neighbours.
@@ -1025,14 +1073,14 @@ final class PlayerController {
                 "wifiOnly:\(SmartCachePolicy.shared.wifiOnlySmartCache)",
                 "smartBuffer:\(SmartCachePolicy.shared.smartTrackBuffering)",
                 "conserveBattery:\(PowerProfile.shared.shouldConserveBattery)",
-                "direct:\(settings.directSourceStream)", Self.itemID(for: current)]
+                "direct:\(settings.directSourceStream)", "cap:\(sources.request().maxKbps ?? 0)", Self.itemID(for: current)]
             + state.upcoming.prefix(AudioStreamCache.queueDepth).map(Self.itemID(for:))
     }
 
     // The engine handles the immediate next item. Further URL warm-ups and whole-file transfers
     // must yield during an open or rebuffer and while the current stream is falling behind.
-    private var deferSpeculativeCache: Bool {
-        engine.isBuffering || engine.bufferPressure != .normal || PowerProfile.shared.shouldConserveBattery
+    var deferSpeculativeCache: Bool {
+        !networkAllowsSpeculation || engine.isBuffering || engine.bufferPressure != .normal || PowerProfile.shared.shouldConserveBattery
     }
 
     /// Hands the cache the queue ahead of the one playing (Android `prefetchAround`), or clears it

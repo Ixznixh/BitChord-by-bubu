@@ -140,9 +140,11 @@ final class OfflineBackup {
         if let separator = key.trackID.firstIndex(of: "|") {
             return kindOfConfig(String(key.trackID[..<separator]))?.label ?? SourceKind.addon.label
         }
-        // An itag is ASCII digits only: `Character.isNumber` would also admit other scripts' digits.
-        let pinnedItag = key.rendition.map { !$0.isEmpty && $0.unicodeScalars.allSatisfy { (48...57).contains($0.value) } } ?? false
-        return key.rendition == nil || key.rendition == "original" || pinnedItag ? SourceKind.youtube.label : SourceKind.addon.label
+        guard let tag = key.rendition, tag != "original" else { return SourceKind.youtube.label }
+        // Both a pinned itag and the bitrate in a cap-64 playback key use ASCII digits only.
+        let digits = tag.hasPrefix("cap-") ? tag.dropFirst(4) : tag[...]
+        let youtube = !digits.isEmpty && digits.unicodeScalars.allSatisfy { (48...57).contains($0.value) }
+        return youtube ? SourceKind.youtube.label : SourceKind.addon.label
     }
 
     /// The songs that play with no connection, most recent first (the page then holds its rows in

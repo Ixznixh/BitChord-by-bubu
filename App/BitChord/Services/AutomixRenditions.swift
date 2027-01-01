@@ -42,7 +42,8 @@ final class AudioCacheRenditions: AutomixRenditionProvider, @unchecked Sendable 
     let linkDirectory: URL
     /// A byte source for YouTube's own copy of a video id, for fetching an analysis head. Nil
     /// leaves ``requestAnalysisHead(for:)`` a no-op.
-    private let headSource: (@Sendable (String) -> (any AudioRangeDataSource)?)?
+    typealias HeadSource = @Sendable (String) -> (key: AudioCacheKey, source: any AudioRangeDataSource)?
+    private let headSource: HeadSource?
     /// The cache key the player's own copy of a video id resolves to right now, if the app knows.
     private let playingKey: (@Sendable (String) -> String?)?
     private let now: @Sendable () -> Date
@@ -68,7 +69,7 @@ final class AudioCacheRenditions: AutomixRenditionProvider, @unchecked Sendable 
     init(
         cache: AudioStreamCache,
         linkDirectory: URL = AudioCacheRenditions.defaultLinkDirectory,
-        headSource: (@Sendable (String) -> (any AudioRangeDataSource)?)? = nil,
+        headSource: HeadSource? = nil,
         playingKey: (@Sendable (String) -> String?)? = nil,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
@@ -114,10 +115,10 @@ final class AudioCacheRenditions: AutomixRenditionProvider, @unchecked Sendable 
     func requestAnalysisHead(for uri: URL) {
         guard let trackID = Self.trackID(of: uri), let headSource else { return }
         guard lock.withLock({ headsAsked.insert(trackID).inserted }) else { return }
-        guard let source = headSource(trackID) else { return }
+        guard let head = headSource(trackID) else { return }
         let cache = self.cache
         Task.detached(priority: .utility) {
-            await cache.requestAnalysisHead(for: .youtube(videoId: trackID), source: source)
+            await cache.requestAnalysisHead(for: head.key, source: head.source)
         }
     }
 

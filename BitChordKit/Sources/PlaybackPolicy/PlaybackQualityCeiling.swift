@@ -27,6 +27,7 @@ public final class PlaybackQualityCeiling: Observable, @unchecked Sendable {
     private var cellular: AudioQuality
     private var directSource: DirectSourceStream
     private var inParty = false
+    private var adaptiveLimit = false
     private let registrar = ObservationRegistrar()
 
     /// - Parameters:
@@ -60,8 +61,26 @@ public final class PlaybackQualityCeiling: Observable, @unchecked Sendable {
     /// is read live (observe the monitor itself for connection changes).
     public var effectiveQuality: AudioQuality {
         registrar.access(self, keyPath: \.effectiveQuality)
-        return Self.quality(on: network.status, wifi: lock.withLock { wifi }, cellular: lock.withLock { cellular })
+        let status = network.status
+        return lock.withLock {
+            if adaptiveLimit, !inParty, directSource != .always, status.isOnline { return .low }
+            return Self.quality(on: status, wifi: wifi, cellular: cellular)
+        }
     }
+
+    /// A temporary streaming-only ceiling. It is never written to settings. Notify the upgrade
+    /// controller too so its search for a larger rendition doesn't compete with the active player.
+    @MainActor
+    public func setAdaptiveLimit(_ active: Bool) {
+        let changed = lock.withLock {
+            guard adaptiveLimit != active else { return false }
+            adaptiveLimit = active
+            return true
+        }
+        if changed { registrar.withMutation(of: self, keyPath: \.effectiveQuality) {} }
+    }
+
+    public var hasAdaptiveLimit: Bool { lock.withLock { adaptiveLimit } }
 
     /// Whether the cellular ceiling is the one in force.
     public var isCellularCeilingActive: Bool { network.status.isMetered == true }

@@ -352,6 +352,7 @@ final class AppModel {
         sources.isUnmetered = { [network] in network.status.isOnline && network.status.isMetered != true }
         player = PlayerController(engine: engine, queue: queue, settings: settings, sources: sources, likeState: likeState,
                                   processors: processors, network: network)
+        player.followAdaptiveStreaming(ceiling)
         sources.isPlaying = { [weak player = self.player] videoId in player?.currentSong?.videoId == videoId }
         sources.isQueued = { [weak player = self.player] videoId in player?.queue.state.songs.contains { $0.videoId == videoId } ?? false }
         // A couple of seconds of sound: the track playing has its start before anything ahead is looked up.
@@ -363,10 +364,14 @@ final class AppModel {
 
         // Automix: the analyzer reads the cache's renditions; the planner answers the engine.
         let youTube = youTubeStreams
-        let headSource: @Sendable (String) -> (any AudioRangeDataSource)? = { videoId in
-            HTTPAudioSource(onRefused: { url, status in Task { await resolver.onPlaybackRefused(url: url, statusCode: status) } }) {
-                try await youTube.resolveStream(for: Song(videoId: videoId, title: "", artist: ""), request: ceiling.currentRequest)
+        let headSource: AudioCacheRenditions.HeadSource = { videoId in
+            // The resolver runs later, potentially on another network. Pair the analysis bytes
+            // and the cache key with the same request as playback and URL renewal.
+            let request = ceiling.currentRequest
+            let source = HTTPAudioSource(onRefused: { url, status in Task { await resolver.onPlaybackRefused(url: url, statusCode: status) } }) {
+                try await youTube.resolveStream(for: Song(videoId: videoId, title: "", artist: ""), request: request)
             }
+            return (.youtubePlayback(videoId: videoId, maxKbps: request.maxKbps), source)
         }
         let playingKeys = sources.playingKeys
         let renditions = audioCache.map { cache in
@@ -601,9 +606,10 @@ final class AppModel {
         }
         canvasArtworkWarmer = canvasWarmer
         trackers.append(ChangeTracker.track({ [player] in
-            PlayerArtworkWarmer.neighbours(in: player.queueState).map(\.videoId)
-        }) { [player, canvasWarmer] _ in
-            canvasWarmer.schedule(PlayerArtworkWarmer.neighbours(in: player.queueState))
+            player.deferSpeculativeCache ? [] : PlayerArtworkWarmer.neighbours(in: player.queueState).map(\.videoId)
+        }) { [player, canvasWarmer] ids in
+            // An empty schedule cancels pending neighbours, not the current song's artwork.
+            canvasWarmer.schedule(ids.isEmpty ? [] : PlayerArtworkWarmer.neighbours(in: player.queueState))
         })
 
         let widgetObserver = WidgetSnapshotObserver(player: player)
