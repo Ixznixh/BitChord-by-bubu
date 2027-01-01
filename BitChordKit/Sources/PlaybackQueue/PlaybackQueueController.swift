@@ -1235,18 +1235,25 @@ public final class PlaybackQueueController {
 
     private func filterForDelivery(
         _ candidates: [Song],
+        alreadyChecked: [Song],
+        limit: Int,
         smartDJActive: Bool,
         latestRatings: [String: LikeStatus]
     ) -> [Song] {
-        var excluded = deliveryExclusionHistory(smartDJActive: smartDJActive)
+        let live = deliveryExclusionHistory(smartDJActive: smartDJActive)
+        // QueueBuilder already matched the snapshot and the batch against themselves. On the
+        // normal path avoid repeating its title regexes over an entire playlist on the main actor.
+        let unchanged = live.elementsEqual(alreadyChecked) {
+            $0.videoId == $1.videoId && $0.title == $1.title && $0.artist == $1.artist
+        }
         var filtered: [Song] = []
-        filtered.reserveCapacity(candidates.count)
+        filtered.reserveCapacity(min(limit, candidates.count))
         for song in candidates {
             if smartDJActive, latestRatings[song.videoId] == .dislike { continue }
             if song.isDeviceFile { continue }
-            if excluded.contains(where: { QueueBuilder.isSameRecording($0, song) }) { continue }
-            excluded.append(song)
+            if !unchanged, live.contains(where: { QueueBuilder.isSameRecording($0, song) }) { continue }
             filtered.append(song)
+            if filtered.count == limit { break }
         }
         return filtered
     }
@@ -1366,8 +1373,8 @@ public final class PlaybackQueueController {
                 let latestRatings = smartDJActive ? (smartDJRatings?() ?? [:]) : [:]
                 let capacity = AutoplayLoader.maxQueuedAutoplay - state.upcoming.filter(\.fromAutoplay).count
                 guard capacity > 0 else { return }
-                let eligible = filterForDelivery(batch.tracks, smartDJActive: smartDJActive, latestRatings: latestRatings)
-                let filtered = Array(eligible.prefix(min(remaining, capacity)))
+                let filtered = filterForDelivery(batch.tracks, alreadyChecked: excluded, limit: min(remaining, capacity),
+                                                 smartDJActive: smartDJActive, latestRatings: latestRatings)
                 if !filtered.isEmpty {
                     if party.inParty {
                         // Not into this queue directly: the party's broadcast reconciles every device,
