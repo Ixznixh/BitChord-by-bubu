@@ -180,6 +180,15 @@ public enum AutoplayPolicy {
     /// A duplicate-only radio page re-seeds at most once from another eligible related track.
     public static let maxDuplicateReseeds = 1
 
+    /// Failed AutoPlay loads with 1–2 songs still queued retry once after this detached delay, so
+    /// a short queue recovers before running dry without changing immediate mid-queue behavior.
+    public static let lowQueueRetryThreshold = 2
+    public static let lowQueueRetryDelay: Duration = .seconds(5)
+    public static let maxLowQueueRetries = 1
+
+    /// Minimum interval between reconnect-triggered retries for the same playing entry.
+    public static let reconnectRetryDebounce: Duration = .seconds(2)
+
     /// Whether AutoPlay is on for the music this device is playing.
     ///
     /// In a party it is the party's setting and not this phone's: AutoPlay is shared there, so one
@@ -221,6 +230,18 @@ public enum AutoplayPolicy {
         loadInProgress: Bool
     ) -> Bool {
         enabled && !repeatAll && !loadInProgress && currentIndex >= 0 && currentIndex == itemCount - 1
+    }
+
+    /// Whether a failed AutoPlay load with a short upcoming queue (1–2 tracks ahead) should
+    /// schedule one bounded, detached retry.
+    public static func shouldScheduleLowQueueRetry(
+        enabled: Bool,
+        repeatAll: Bool,
+        loadFailed: Bool,
+        upcomingCount: Int,
+        retriesRemaining: Int
+    ) -> Bool {
+        enabled && !repeatAll && loadFailed && retriesRemaining > 0 && (1...lowQueueRetryThreshold).contains(upcomingCount)
     }
 }
 

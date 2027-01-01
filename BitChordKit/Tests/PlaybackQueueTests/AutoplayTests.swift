@@ -513,4 +513,238 @@ final class AutoplayQueueTests: XCTestCase {
         XCTAssertEqual(offered.count, 1)
         XCTAssertEqual(offered.first?.map(\.videoId), ["fresh"])
     }
+
+    func testFailedShortQueueRetriesOnceAfterDetachedDelay() async {
+        // 1 track ahead recovers after the detached delay without changing waitForAutoplay.
+        let oneAheadRadio = FakeRadioSource()
+        oneAheadRadio.setFailure("a", times: 1)
+        oneAheadRadio.setStation("a", station("r", count: 2))
+        let (oneAhead, _) = makeController(radio: oneAheadRadio)
+        oneAhead.autoplayLowQueueRetryDelay = .milliseconds(30)
+        oneAhead.setItems([testSong("a"), testSong("b")], startIndex: 0)
+        await oneAhead.waitForAutoplay()
+        XCTAssertEqual(oneAheadRadio.requests, ["a"], "initial waitForAutoplay sees only the first attempt")
+        XCTAssertTrue(oneAhead.hasPendingAutoplayRetry)
+        await oneAhead.waitForAutoplayRetry()
+        XCTAssertEqual(oneAheadRadio.requests, ["a", "a"])
+        XCTAssertFalse(oneAhead.hasPendingAutoplayRetry)
+        XCTAssertEqual(oneAhead.state.upcomingIds, ["b", "r1", "r2"])
+
+        // 2 tracks ahead also recovers once.
+        let twoAheadRadio = FakeRadioSource()
+        twoAheadRadio.setFailure("a", times: 1)
+        twoAheadRadio.setStation("a", station("s", count: 2))
+        let (twoAhead, _) = makeController(radio: twoAheadRadio)
+        twoAhead.autoplayLowQueueRetryDelay = .milliseconds(30)
+        twoAhead.setItems([testSong("a"), testSong("b"), testSong("c")], startIndex: 0)
+        await twoAhead.waitForAutoplay()
+        XCTAssertEqual(twoAheadRadio.requests, ["a"])
+        XCTAssertTrue(twoAhead.hasPendingAutoplayRetry)
+        await twoAhead.waitForAutoplayRetry()
+        XCTAssertEqual(twoAheadRadio.requests, ["a", "a"])
+        XCTAssertEqual(twoAhead.state.upcomingIds, ["b", "c", "s1", "s2"])
+
+        // Repeated failures stop after one detached retry instead of re-arming endlessly.
+        let failingRadio = FakeRadioSource()
+        failingRadio.setFailure("a")
+        let (failing, _) = makeController(radio: failingRadio)
+        failing.autoplayLowQueueRetryDelay = .milliseconds(30)
+        failing.setItems([testSong("a"), testSong("b")], startIndex: 0)
+        await failing.waitForAutoplay()
+        await failing.waitForAutoplayRetry()
+        XCTAssertEqual(failingRadio.requests, ["a", "a"])
+        XCTAssertFalse(failing.hasPendingAutoplayRetry)
+    }
+
+    func testDetachedLowQueueRetryIsCancelledOnTransitionOffRepeatAllOrQueueChange() async {
+        // Track transition cancels pending retry for the track left behind.
+        let transitionRadio = FakeRadioSource()
+        transitionRadio.setFailure("a")
+        transitionRadio.setStation("b", station("rb", count: 1))
+        let (transition, _) = makeController(radio: transitionRadio)
+        transition.autoplayLowQueueRetryDelay = .milliseconds(40)
+        transition.setItems([testSong("a"), testSong("b")], startIndex: 0)
+        await transition.waitForAutoplay()
+        XCTAssertTrue(transition.hasPendingAutoplayRetry)
+        transition.skipToNext()
+        XCTAssertFalse(transition.hasPendingAutoplayRetry)
+        await transition.waitForAutoplayRetry()
+        XCTAssertEqual(transitionRadio.requests.filter { $0 == "a" }.count, 1)
+
+        // Switching AutoPlay off cancels pending retry.
+        let offRadio = FakeRadioSource()
+        offRadio.setFailure("a")
+        let (off, _) = makeController(radio: offRadio)
+        off.autoplayLowQueueRetryDelay = .milliseconds(40)
+        off.setItems([testSong("a"), testSong("b")], startIndex: 0)
+        await off.waitForAutoplay()
+        XCTAssertTrue(off.hasPendingAutoplayRetry)
+        off.toggleAutoplay()
+        XCTAssertFalse(off.hasPendingAutoplayRetry)
+        await off.waitForAutoplayRetry()
+        XCTAssertEqual(offRadio.requests, ["a"])
+
+        // Switching to repeat-all cancels pending retry even when no AutoPlay tracks exist yet.
+        let repeatRadio = FakeRadioSource()
+        repeatRadio.setFailure("a")
+        let (repeating, _) = makeController(radio: repeatRadio)
+        repeating.autoplayLowQueueRetryDelay = .milliseconds(40)
+        repeating.setItems([testSong("a"), testSong("b")], startIndex: 0)
+        await repeating.waitForAutoplay()
+        XCTAssertTrue(repeating.hasPendingAutoplayRetry)
+        repeating.setRepeatMode(.all)
+        XCTAssertFalse(repeating.hasPendingAutoplayRetry)
+        await repeating.waitForAutoplayRetry()
+        XCTAssertEqual(repeatRadio.requests, ["a"])
+
+        // Growing the upcoming queue past 2 skips the scheduled retry when it wakes.
+        let grownRadio = FakeRadioSource()
+        grownRadio.setFailure("a")
+        let (grown, _) = makeController(radio: grownRadio)
+        grown.autoplayLowQueueRetryDelay = .milliseconds(40)
+        grown.setItems([testSong("a"), testSong("b")], startIndex: 0)
+        await grown.waitForAutoplay()
+        grown.addToQueue(testSong("c"))
+        grown.addToQueue(testSong("d"))
+        await grown.waitForAutoplayRetry()
+        XCTAssertEqual(grownRadio.requests, ["a"])
+
+        // Emptying the tail cancels the pending retry before immediately re-arming.
+        let emptiedRadio = FakeRadioSource()
+        emptiedRadio.setFailure("a", times: 1)
+        emptiedRadio.setStation("a", station("q", count: 1))
+        let (emptied, _) = makeController(radio: emptiedRadio)
+        emptied.autoplayLowQueueRetryDelay = .seconds(5)
+        emptied.setItems([testSong("a"), testSong("b")], startIndex: 0)
+        await emptied.waitForAutoplay()
+        XCTAssertTrue(emptied.hasPendingAutoplayRetry)
+        emptied.removeFromQueue(at: 1)
+        XCTAssertFalse(emptied.hasPendingAutoplayRetry)
+        await emptied.waitForAutoplay()
+        XCTAssertEqual(emptied.state.ids, ["a", "q1"])
+    }
+
+    func testReconnectRetryRecoversOnceIsDebouncedAndPreventsLateReplay() async {
+        final class ControlledClock: @unchecked Sendable {
+            private let lock = NSLock()
+            private let base = ContinuousClock.now
+            private var offset: Duration = .zero
+
+            func now() -> ContinuousClock.Instant { lock.withLock { base + offset } }
+            func advance(by duration: Duration) { lock.withLock { offset += duration } }
+        }
+
+        let clock = ControlledClock()
+        let radio = FakeRadioSource()
+        radio.setFailure("now", times: 5)
+        radio.setStation("now", station("late", count: 2))
+        let (controller, _) = makeController(radio: radio)
+        controller.autoplayReconnectDebounce = .seconds(2)
+        controller.autoplayClockNow = { clock.now() }
+
+        // Initial load + 1 empty refresh fail (requests 1 and 2).
+        controller.setItems([testSong("now")], startIndex: 0)
+        await controller.waitForAutoplay()
+        XCTAssertEqual(radio.requests.count, 2)
+
+        // First reconnect retry runs immediately (request 3); repeats within 2s are debounced.
+        controller.retryAutoplayIfNeeded()
+        await controller.waitForAutoplay()
+        XCTAssertEqual(radio.requests.count, 3)
+
+        controller.retryAutoplayIfNeeded()
+        await controller.waitForAutoplay()
+        XCTAssertEqual(radio.requests.count, 3)
+
+        clock.advance(by: .seconds(1))
+        controller.retryAutoplayIfNeeded()
+        await controller.waitForAutoplay()
+        XCTAssertEqual(radio.requests.count, 3)
+
+        // The queue runs out offline (requests 4 and 5 exhaust remaining failures).
+        XCTAssertEqual(controller.trackDidFinish(), .ended)
+        await controller.waitForAutoplay()
+        XCTAssertEqual(radio.requests.count, 5)
+
+        // After debounce elapses and connectivity returns, retry refills upcoming without late replay.
+        let recorder = ItemChangeRecorder()
+        recorder.attach(to: controller)
+        clock.advance(by: .seconds(1))
+        controller.retryAutoplayIfNeeded()
+        await controller.waitForAutoplay()
+        XCTAssertEqual(radio.requests.count, 6)
+        XCTAssertEqual(controller.state.currentSong?.videoId, "now")
+        XCTAssertEqual(controller.state.upcomingIds, ["late1", "late2"])
+        XCTAssertTrue(recorder.changes.isEmpty, "reconnect must not unexpectedly restart an ended queue")
+
+        // Once recovered, further reconnect signals do not re-hit the station.
+        clock.advance(by: .seconds(10))
+        controller.retryAutoplayIfNeeded()
+        await controller.waitForAutoplay()
+        XCTAssertEqual(radio.requests.count, 6)
+    }
+
+    func testReconnectRetryRespectsHealthyStationsSleepTimerRepeatPartyAndLocalFiles() async {
+        // Healthy partial station is not re-requested on reconnect.
+        let partialRadio = FakeRadioSource()
+        partialRadio.setStation("now", station("r", count: 2))
+        let (partial, _) = makeController(radio: partialRadio)
+        partial.setItems([testSong("now")], startIndex: 0)
+        await partial.waitForAutoplay()
+        partial.retryAutoplayIfNeeded()
+        await partial.waitForAutoplay()
+        XCTAssertEqual(partialRadio.requests, ["now"])
+
+        // Sleep timer "end of this track" stays armed and pauses on transition after reconnect recovery.
+        let sleepRadio = FakeRadioSource()
+        sleepRadio.setFailure("a", times: 1)
+        sleepRadio.setStation("a", station("r", count: 2))
+        let timer = SleepTimer()
+        let sleepController = PlaybackQueueController(settings: makeSettings(autoplay: true), radioSource: sleepRadio, sleepTimer: timer)
+        sleepController.autoplayEmptyRefreshDelay = .milliseconds(10)
+        let recorder = ItemChangeRecorder()
+        recorder.attach(to: sleepController)
+        sleepController.setItems([testSong("a"), testSong("b")], startIndex: 0)
+        await sleepController.waitForAutoplay()
+        timer.startAfterTrack()
+        sleepController.retryAutoplayIfNeeded()
+        await sleepController.waitForAutoplay()
+        XCTAssertEqual(sleepController.state.upcomingIds, ["b", "r1", "r2"])
+        XCTAssertTrue(timer.isRunning)
+        XCTAssertEqual(sleepController.trackDidFinish(), .advanced(index: 1))
+        XCTAssertEqual(recorder.last?.playback, .pause)
+        XCTAssertFalse(timer.isRunning)
+
+        // Repeat-all, non-supplier party members, and local files stay quiet on reconnect.
+        let repeatRadio = FakeRadioSource()
+        repeatRadio.setFailure("now")
+        let (repeating, _) = makeController(radio: repeatRadio)
+        repeating.setItems([testSong("now")], startIndex: 0)
+        await repeating.waitForAutoplay()
+        let beforeRepeatAll = repeatRadio.requests.count
+        repeating.setRepeatMode(.all)
+        repeating.retryAutoplayIfNeeded()
+        await repeating.waitForAutoplay()
+        XCTAssertEqual(repeatRadio.requests.count, beforeRepeatAll)
+
+        let partyRadio = FakeRadioSource()
+        let (partyController, _) = makeController(autoplay: false, radio: partyRadio)
+        partyController.party = AutoplayPartyContext(
+            code: "ABC123",
+            yourMemberId: "me",
+            members: [.init(memberId: "host", isHost: true), .init(memberId: "me")],
+            partyAutoplayEnabled: true
+        )
+        partyController.setItems([testSong("now")], startIndex: 0)
+        partyController.retryAutoplayIfNeeded()
+        await partyController.waitForAutoplay()
+        XCTAssertTrue(partyRadio.requests.isEmpty)
+
+        let localRadio = FakeRadioSource()
+        let (localController, _) = makeController(radio: localRadio)
+        localController.setItems([testSong("file:///var/mobile/offline.m4a")], startIndex: 0)
+        localController.retryAutoplayIfNeeded()
+        await localController.waitForAutoplay()
+        XCTAssertTrue(localRadio.requests.isEmpty)
+    }
 }

@@ -100,6 +100,9 @@ public final class PlaybackQueueController {
     // Test seams.
     @ObservationIgnored var shuffler: QueueShuffle.Shuffler = QueueShuffle.randomShuffler
     @ObservationIgnored var autoplayEmptyRefreshDelay: Duration = AutoplayPolicy.emptyRefreshDelay
+    @ObservationIgnored var autoplayLowQueueRetryDelay: Duration = AutoplayPolicy.lowQueueRetryDelay
+    @ObservationIgnored var autoplayReconnectDebounce: Duration = AutoplayPolicy.reconnectRetryDebounce
+    @ObservationIgnored var autoplayClockNow: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
 
     /// Entry ids in their pre-shuffle order. Empty while shuffle is off.
     @ObservationIgnored private var shuffleOriginal: [String] = []
@@ -113,8 +116,14 @@ public final class PlaybackQueueController {
     @ObservationIgnored private var playRequestGeneration = 0
 
     @ObservationIgnored private var autoplayTask: Task<Void, Never>?
+    @ObservationIgnored private var autoplayRetryTask: Task<Void, Never>?
     @ObservationIgnored private var autoplayGeneration = 0
+    @ObservationIgnored private var autoplayRetryGeneration = 0
     @ObservationIgnored private var autoplayLoading = false
+    @ObservationIgnored private var autoplayNeedsRetry = false
+    @ObservationIgnored private var lowQueueRetriesRemaining = AutoplayPolicy.maxLowQueueRetries
+    @ObservationIgnored private var lastReconnectRetryEntryId: String?
+    @ObservationIgnored private var lastReconnectRetryAt: ContinuousClock.Instant?
     /// The track AutoPlay last loaded for, so the several callbacks one edit causes load once.
     @ObservationIgnored private var autoplaySeed: String?
     /// What AutoPlay had queued when repeat-all was switched on, and the track it followed.
@@ -636,6 +645,7 @@ public final class PlaybackQueueController {
         guard mode != previous else { return }
         state.repeatMode = mode
         if mode == .all {
+            cancelAutoplayRetryTask()
             stashAutoplayTracks()
         } else if previous == .all {
             restoreAutoplayTracks()
@@ -1121,6 +1131,33 @@ public final class PlaybackQueueController {
 
     // MARK: - AutoPlay
 
+    /// Retries AutoPlay once when connectivity returns and the current track still needs
+    /// suggestions after a failed, refused, or empty low-queue load. Safe to call repeatedly:
+    /// debounced per playing entry and ignored when AutoPlay is off, under repeat-all, outside
+    /// the elected party supplier, while a load is running, when the queue is full, or for a local
+    /// device file.
+    public func retryAutoplayIfNeeded() {
+        guard autoplayLoader != nil, autoplayWanted() else { return }
+        guard let current = state.currentSong else { return }
+        let smartDJActive = smartDJEnabled && smartDJAvailable
+        guard smartDJActive || (current.canStartStation && !current.isDeviceFile) else { return }
+        let needed = AutoplayLoader.maxQueuedAutoplay - state.upcoming.filter(\.fromAutoplay).count
+        guard needed > 0, !autoplayLoading else { return }
+        guard autoplayNeedsRetry || autoplaySeed != current.videoId else { return }
+        let now = autoplayClockNow()
+        if let entryId = current.queueEntryId,
+           lastReconnectRetryEntryId == entryId,
+           let lastAttempt = lastReconnectRetryAt,
+           now - lastAttempt < autoplayReconnectDebounce {
+            return
+        }
+        lastReconnectRetryEntryId = current.queueEntryId
+        lastReconnectRetryAt = now
+        // Reconnect refills upcoming tracks without unexpectedly restarting a queue that already ended.
+        queueEnded = false
+        startAutoplayLoad(for: current, needed: needed, allowEmptyRetry: false, allowLowQueueRetry: false)
+    }
+
     /// Tops the queue back up to ``AutoplayLoader/maxQueuedAutoplay`` suggestions ahead of the
     /// playing track.
     private func loadAutoplayForCurrentTrack() {
@@ -1132,12 +1169,57 @@ public final class PlaybackQueueController {
         let queued = state.upcoming.filter(\.fromAutoplay).count
         let needed = AutoplayLoader.maxQueuedAutoplay - queued
         guard needed > 0, autoplaySeed != current.videoId else { return }
+        startAutoplayLoad(for: current, needed: needed, allowEmptyRetry: true, allowLowQueueRetry: true)
+    }
+
+    private func startAutoplayLoad(
+        for current: Song,
+        needed: Int,
+        allowEmptyRetry: Bool,
+        allowLowQueueRetry: Bool
+    ) {
+        cancelAutoplayRetryTask()
         autoplaySeed = current.videoId
+        autoplayNeedsRetry = false
         autoplayGeneration += 1
         let generation = autoplayGeneration
         autoplayLoading = true
         autoplayTask = Task { [weak self] in
-            await self?.runAutoplayLoad(for: current, needed: needed, generation: generation)
+            await self?.runAutoplayLoad(
+                for: current,
+                needed: needed,
+                generation: generation,
+                allowEmptyRetry: allowEmptyRetry,
+                allowLowQueueRetry: allowLowQueueRetry
+            )
+        }
+    }
+
+    private func scheduleLowQueueRetry(for current: Song, generation: Int) {
+        guard lowQueueRetriesRemaining > 0, let entryId = current.queueEntryId else { return }
+        cancelAutoplayRetryTask()
+        lowQueueRetriesRemaining -= 1
+        let retryGeneration = autoplayRetryGeneration
+        let delay = autoplayLowQueueRetryDelay
+        autoplayRetryTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: delay)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self else { return }
+            guard self.autoplayRetryGeneration == retryGeneration,
+                  self.autoplayGeneration == generation,
+                  self.autoplayWanted(),
+                  !self.autoplayLoading,
+                  self.autoplayNeedsRetry,
+                  self.state.currentSong?.queueEntryId == entryId,
+                  (1...AutoplayPolicy.lowQueueRetryThreshold).contains(self.state.upcomingCount)
+            else { return }
+            let needed = AutoplayLoader.maxQueuedAutoplay - self.state.upcoming.filter(\.fromAutoplay).count
+            guard needed > 0 else { return }
+            self.autoplayRetryTask = nil
+            self.startAutoplayLoad(for: current, needed: needed, allowEmptyRetry: false, allowLowQueueRetry: false)
         }
     }
 
@@ -1191,7 +1273,13 @@ public final class PlaybackQueueController {
         return nil
     }
 
-    private func runAutoplayLoad(for current: Song, needed: Int, generation: Int) async {
+    private func runAutoplayLoad(
+        for current: Song,
+        needed: Int,
+        generation: Int,
+        allowEmptyRetry: Bool,
+        allowLowQueueRetry: Bool
+    ) async {
         defer {
             if autoplayGeneration == generation {
                 autoplayLoading = false
@@ -1200,7 +1288,7 @@ public final class PlaybackQueueController {
         }
         guard let autoplayLoader else { return }
         var remaining = needed
-        var emptyRefreshesRemaining = AutoplayPolicy.maxEmptyRefreshes
+        var emptyRefreshesRemaining = allowEmptyRetry ? AutoplayPolicy.maxEmptyRefreshes : 0
         var duplicateReseedsRemaining = AutoplayPolicy.maxDuplicateReseeds
         var didDuplicateReseed = false
         var triedSeedIds = Set<String>()
@@ -1249,6 +1337,7 @@ public final class PlaybackQueueController {
             let excluded = deliveryExclusionHistory(smartDJActive: smartDJActive)
 
             var batch: AutoplayLoader.Batch?
+            var loadFailed = false
             do {
                 batch = try await autoplayLoader.loadBatch(
                     existing: excluded,
@@ -1259,6 +1348,7 @@ public final class PlaybackQueueController {
                     smartDJ: selection
                 )
             } catch {
+                loadFailed = true
                 TrackLog.w("PlaybackQueue", "autoplay failed", error: error, about: current.videoId)
             }
             guard !Task.isCancelled, autoplayGeneration == generation, autoplayWanted(),
@@ -1283,10 +1373,13 @@ public final class PlaybackQueueController {
                         guard landed else {
                             TrackLog.w("PlaybackQueue", "party did not take AutoPlay's tracks; releasing the seed to retry", about: current.videoId)
                             autoplaySeed = nil
+                            autoplayNeedsRetry = true
                             return
                         }
+                        autoplayNeedsRetry = false
                         if settings.dontRepeatSuggestions { sessionSongHistory += filtered }
                     } else {
+                        autoplayNeedsRetry = false
                         if smartDJActive { smartDJRound += 1 }
                         if settings.dontRepeatSuggestions { sessionSongHistory += filtered }
                         appendItems(filtered)
@@ -1315,25 +1408,54 @@ public final class PlaybackQueueController {
                             continue
                         }
                     }
+                    autoplayNeedsRetry = false
                     return
                 }
 
-                if didDuplicateReseed { return }
+                if didDuplicateReseed {
+                    autoplayNeedsRetry = false
+                    return
+                }
             } else if didDuplicateReseed {
+                autoplayNeedsRetry = true
                 return
             }
 
             // Bounded retry: never loop endlessly on empty or failing recommendations.
-            let at = state.currentIndex
-            guard at == state.songs.count - 1, emptyRefreshesRemaining > 0 else { return }
-            emptyRefreshesRemaining -= 1
-            do {
-                try await Task.sleep(for: autoplayEmptyRefreshDelay)
-            } catch {
+            let upcomingCount = state.upcomingCount
+            if upcomingCount == 0 {
+                autoplayNeedsRetry = true
+                guard emptyRefreshesRemaining > 0 else { return }
+                emptyRefreshesRemaining -= 1
+                do {
+                    try await Task.sleep(for: autoplayEmptyRefreshDelay)
+                } catch {
+                    return
+                }
+                remaining = AutoplayLoader.maxQueuedAutoplay
+                if smartDJActive { smartDJRound += 1 }
+                continue
+            }
+
+            if loadFailed {
+                autoplayNeedsRetry = true
+                if allowLowQueueRetry,
+                   AutoplayPolicy.shouldScheduleLowQueueRetry(
+                       enabled: autoplayWanted(),
+                       repeatAll: state.repeatMode == .all,
+                       loadFailed: true,
+                       upcomingCount: upcomingCount,
+                       retriesRemaining: lowQueueRetriesRemaining
+                   ) {
+                    scheduleLowQueueRetry(for: current, generation: generation)
+                }
                 return
             }
-            remaining = AutoplayLoader.maxQueuedAutoplay
-            if smartDJActive { smartDJRound += 1 }
+
+            if upcomingCount <= AutoplayPolicy.lowQueueRetryThreshold {
+                autoplayNeedsRetry = true
+            }
+            return
         }
     }
 
@@ -1363,17 +1485,28 @@ public final class PlaybackQueueController {
             itemCount: state.songs.count,
             loadInProgress: autoplayLoading
         ) else { return }
+        cancelAutoplayRetryTask()
         autoplayTask = nil
         autoplaySeed = nil
+        autoplayNeedsRetry = false
         loadAutoplayForCurrentTrack()
     }
 
     private func cancelAutoplayLoad() {
         autoplayTask?.cancel()
         autoplayTask = nil
+        cancelAutoplayRetryTask()
         autoplaySeed = nil
         autoplayLoading = false
+        autoplayNeedsRetry = false
+        lowQueueRetriesRemaining = AutoplayPolicy.maxLowQueueRetries
         autoplayGeneration += 1
+    }
+
+    private func cancelAutoplayRetryTask() {
+        autoplayRetryTask?.cancel()
+        autoplayRetryTask = nil
+        autoplayRetryGeneration &+= 1
     }
 
     /// Takes back what AutoPlay queued and hasn't played yet, returned in queue order.
@@ -1444,6 +1577,8 @@ public final class PlaybackQueueController {
         if party.inParty, party.partyAutoplayEnabled, isElectedSupplier(party) {
             cancelAutoplayLoad()
             loadAutoplayForCurrentTrack()
+        } else if !autoplayWanted() {
+            cancelAutoplayRetryTask()
         }
     }
 
@@ -1506,6 +1641,17 @@ public final class PlaybackQueueController {
             if autoplayTask == task { break }
         }
     }
+
+    /// Waits for a scheduled detached low-queue retry and any load it starts.
+    func waitForAutoplayRetry() async {
+        while let retry = autoplayRetryTask {
+            await retry.value
+            if autoplayRetryTask == retry { break }
+        }
+        await waitForAutoplay()
+    }
+
+    var hasPendingAutoplayRetry: Bool { autoplayRetryTask != nil }
 }
 
 private extension Song {
