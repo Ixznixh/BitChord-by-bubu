@@ -148,6 +148,7 @@ final class PlayerController {
     @ObservationIgnored private var readAheadJob: Task<Void, Never>?
     /// Background whole-track caching task for the active song when Smart Track Buffering is on.
     @ObservationIgnored private var currentTrackBufferTask: Task<Void, Never>?
+    @ObservationIgnored private var networkTask: Task<Void, Never>?
     /// How long after a track starts the partial add-on copies behind it are dropped (Android's
     /// `FOREIGN_CACHE_PURGE_DELAY_MS`): long enough for a crossfade to be done with the outgoing
     /// track, and for a run of skips to come to rest.
@@ -174,7 +175,8 @@ final class PlayerController {
         settings: AppSettings,
         sources: PlaybackSourceFactory,
         likeState: LikeState,
-        processors: [AudioDSPProcessor] = []
+        processors: [AudioDSPProcessor] = [],
+        network: (any NetworkStatusProviding)? = nil
     ) {
         self.engine = engine
         self.queue = queue
@@ -200,11 +202,29 @@ final class PlayerController {
         bindSettings()
         bindQueue()
         bindMusicOnlyConversion()
+        if let network {
+            let initial = network.status.isOnline
+            engine.setNetworkAvailable(initial)
+            let updates = network.statusUpdates()
+            networkTask = Task { [weak self] in
+                var wasOnline = initial
+                for await status in updates {
+                    guard !Task.isCancelled, let self else { return }
+                    self.engine.setNetworkAvailable(status.isOnline)
+                    if !wasOnline, status.isOnline, !self.isInParty {
+                        self.queue.retryAutoplayIfNeeded()
+                    }
+                    wasOnline = status.isOnline
+                }
+            }
+        }
     }
 
     /// Dispose of a player together with its asynchronous collaborators. In particular a
     /// quality upgrade must not reopen an engine after its decks have been shut down.
     func shutdown() async {
+        networkTask?.cancel()
+        networkTask = nil
         trackers.forEach { $0.cancel() }
         trackers.removeAll()
         queue.onCurrentItemChange = nil
@@ -885,7 +905,7 @@ final class PlayerController {
         // The same cache discard a retry makes, before the reopen.
         _ = await sources.recoveredSource(for: item, reason: reason)
         // A skip meanwhile took the engine elsewhere: the refusal stands, nothing is reopened.
-        guard engine.currentItem?.id == item.id else { return true }
+        guard !Task.isCancelled, engine.currentItem?.id == item.id else { return true }
         currentStream = nil
         engine.load(sources.item(for: song), startingAt: position, playWhenReady: nil)
         return true
@@ -1001,12 +1021,18 @@ final class PlayerController {
         // The connection and the Direct source stream setting decide what read-ahead fetches for the
         // same rows (Queue only's whole next-track copy needs an unmetered one), so a change in
         // either re-plans it.
-        return ["playing:\(engine.playWhenReady)", "unmetered:\(sources.isUnmetered())",
+        return ["playing:\(engine.playWhenReady)", "deferCache:\(deferSpeculativeCache)", "unmetered:\(sources.isUnmetered())",
                 "wifiOnly:\(SmartCachePolicy.shared.wifiOnlySmartCache)",
                 "smartBuffer:\(SmartCachePolicy.shared.smartTrackBuffering)",
                 "conserveBattery:\(PowerProfile.shared.shouldConserveBattery)",
                 "direct:\(settings.directSourceStream)", Self.itemID(for: current)]
             + state.upcoming.prefix(AudioStreamCache.queueDepth).map(Self.itemID(for:))
+    }
+
+    // The engine handles the immediate next item. Further URL warm-ups and whole-file transfers
+    // must yield during an open or rebuffer and while the current stream is falling behind.
+    private var deferSpeculativeCache: Bool {
+        engine.isBuffering || engine.bufferPressure != .normal || PowerProfile.shared.shouldConserveBattery
     }
 
     /// Hands the cache the queue ahead of the one playing (Android `prefetchAround`), or clears it
@@ -1017,7 +1043,7 @@ final class PlayerController {
     private func prefetchUpcoming() {
         guard let cache = sources.cache else { return }
         let smartCacheAllows = !SmartCachePolicy.shared.wifiOnlySmartCache || sources.isUnmetered()
-        let songs = smartCacheAllows && queue.state.currentSong != nil && engine.playWhenReady
+        let songs = smartCacheAllows && !deferSpeculativeCache && queue.state.currentSong != nil && engine.playWhenReady
             ? Array(queue.state.upcoming.prefix(AudioStreamCache.queueDepth))
             : []
         let items = songs.isEmpty ? [] : sources.prefetchItems(for: songs)
@@ -1041,7 +1067,7 @@ final class PlayerController {
               engine.playWhenReady,
               SmartCachePolicy.shared.smartTrackBuffering,
               !SmartCachePolicy.shared.wifiOnlySmartCache || sources.isUnmetered(),
-              !PowerProfile.shared.shouldConserveBattery else { return }
+              !deferSpeculativeCache else { return }
         let sources = self.sources
         currentTrackBufferTask = Task(priority: .utility) {
             // Leave the opening seconds free for AVPlayer's own startup buffer.

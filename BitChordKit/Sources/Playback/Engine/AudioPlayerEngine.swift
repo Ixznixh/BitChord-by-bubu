@@ -89,6 +89,8 @@ public final class AudioPlayerEngine {
     public internal(set) var isPlaying = false
     /// Waiting on a stream: opening the item (including the source's own resolution) or a stall.
     public internal(set) var isBuffering = false
+    /// Drives the cache's speculative work independently of play/pause intent.
+    public internal(set) var bufferPressure: PlaybackBufferPressure = .normal
     /// The last item finished with nothing after it; ``play()`` starts it over.
     public internal(set) var hasEnded = false
     /// Seconds into ``currentItem``.
@@ -216,6 +218,12 @@ public final class AudioPlayerEngine {
     @ObservationIgnored var standby: PlaybackDeck
     @ObservationIgnored var crossfade: CrossfadeController!
     @ObservationIgnored var recovery = RecoveryLedger()
+    @ObservationIgnored var networkAvailable = true
+    @ObservationIgnored var networkRetry: (itemID: String, generation: Int, attempt: Int)?
+    @ObservationIgnored var networkRetryTask: Task<Void, Never>?
+    @ObservationIgnored var handoffStarted: ContinuousClock.Instant?
+    @ObservationIgnored var stallStarted: ContinuousClock.Instant?
+    @ObservationIgnored var stallCount = 0
     @ObservationIgnored let processors: [PlaybackDeckID: PlaybackAudioProcessor]
     @ObservationIgnored var nowPlaying: NowPlayingPublishing?
     @ObservationIgnored var remoteCommands: RemoteCommandRegistering?
@@ -252,6 +260,8 @@ public final class AudioPlayerEngine {
     /// The item ``preloadTask`` is opening, so a refresh that asks for the same one leaves it be.
     @ObservationIgnored var preloadingItemID: String?
     @ObservationIgnored var preloadGeneration = 0
+    /// A nil deadline means the single speculative retry has already been spent.
+    @ObservationIgnored var failedPreload: (id: String, retryAt: TimeInterval?)?
     @ObservationIgnored var armTask: Task<Void, Never>?
     @ObservationIgnored var statsTask: Task<Void, Never>?
     @ObservationIgnored var sleepTask: Task<Void, Never>?
@@ -314,6 +324,7 @@ public final class AudioPlayerEngine {
         // cancellation, but an obsolete generation must not install an item on a dead deck.
         loadGeneration += 1
         preloadGeneration += 1
+        cancelNetworkRetry()
         checkpoint()
         cancelSwap()
         crossfade.release()
@@ -406,7 +417,8 @@ public final class AudioPlayerEngine {
         hasEnded = false
         // Parked after its retries ran out (offline, say): the last attempt emptied the deck, so
         // there is nothing to resume. Play opens it again where it stopped, with a fresh budget.
-        if active.current == nil, !isLoadingItem {
+        if networkRetry != nil { return }
+        if (active.current == nil || active.failure != nil), !isLoadingItem {
             cancelSwap()
             openItem(item, at: position, reason: nil)
             return
@@ -436,6 +448,13 @@ public final class AudioPlayerEngine {
         let target = min(max(time, 0), upper)
         position = target
         hasEnded = false
+        stallStarted = nil
+        if networkRetry != nil {
+            // The retry reads the latest position. Seeking the failed deck would overwrite it.
+            publishNowPlaying()
+            checkpoint()
+            return
+        }
         if isLoadingItem {
             pendingLoadSeek = target
             publishNowPlaying()
@@ -494,6 +513,8 @@ public final class AudioPlayerEngine {
         upcomingItem = nil
         isPlaying = false
         isBuffering = false
+        bufferPressure = .normal
+        failedPreload = nil
         isLoadingItem = false
         position = 0
         duration = 0
@@ -554,6 +575,8 @@ public final class AudioPlayerEngine {
     }
 
     public func startSleepTimer(_ request: SleepTimerRequest) {
+        // Installing a timer while parked must not cause a delayed start on reconnection.
+        if networkRetry != nil { pausePlayback() }
         sleepTask?.cancel()
         sleepTask = nil
         resetSleepFade()
@@ -657,6 +680,11 @@ public final class AudioPlayerEngine {
     }
 
     func setPlayWhenReady(_ value: Bool) {
+        if !value {
+            cancelNetworkRetry()
+            stallStarted = nil
+            handoffStarted = nil
+        }
         playWhenReady = value
         #if os(iOS)
         if value { audioSession?.activate() }
@@ -684,6 +712,21 @@ public final class AudioPlayerEngine {
             awaitingFirstAudio = nil
             logClock("first audio", on: active)
         }
+        let pressure = active.current == nil ? PlaybackBufferPressure.normal : active.bufferPolicy.pressure
+        if pressure != bufferPressure { bufferPressure = pressure }
+        if playing, active.current?.playerItem.status == .readyToPlay {
+            if let start = handoffStarted {
+                PlaybackLog.info("handoff to playing: \(TrackLog.ms(since: start))ms")
+                handoffStarted = nil
+            }
+            if let start = stallStarted {
+                PlaybackLog.info("rebuffer \(stallCount): \(TrackLog.ms(since: start))ms")
+                stallStarted = nil
+            }
+        } else if playWhenReady, isPlaying, !hasEnded, !isLoadingItem, active.isWaiting, stallStarted == nil {
+            stallCount += 1
+            stallStarted = .now
+        }
         if playing != isPlaying {
             isPlaying = playing
             if playing, let item = currentItem {
@@ -695,7 +738,7 @@ public final class AudioPlayerEngine {
             publishNowPlaying()
             checkpoint()
         }
-        isBuffering = currentItem != nil && (isLoadingItem || (playWhenReady && !hasEnded && active.isWaiting))
+        isBuffering = currentItem != nil && (isLoadingItem || (playWhenReady && !hasEnded && (active.isWaiting || networkRetry != nil)))
     }
 
     func checkpoint() {

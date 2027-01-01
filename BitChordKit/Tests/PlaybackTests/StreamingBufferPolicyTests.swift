@@ -1,0 +1,47 @@
+import XCTest
+@testable import Playback
+
+final class StreamingBufferPolicyTests: XCTestCase {
+    func testFastStartupAndFullyBufferedTailKeepTheirThresholds() {
+        var policy = StreamingBufferPolicy()
+        XCTAssertEqual(policy.threshold(start: 0.5, resume: 4, rebuffering: false, rate: 1), 0.5)
+        policy.stalled(at: 1)
+        XCTAssertEqual(policy.pressure, .low)
+        policy.observe(at: 2, position: 95, ahead: 5, rate: 1, complete: true)
+        XCTAssertEqual(policy.pressure, .normal)
+        XCTAssertEqual(policy.threshold(start: 0.5, resume: 4, rebuffering: true, rate: 1), 4)
+    }
+
+    func testLowDeliveryOverTwoWindowsProtectsTheCurrentTrackUntilItRecovers() {
+        var policy = StreamingBufferPolicy()
+        policy.observe(at: 0, position: 0, ahead: 5, rate: 1, complete: false)
+        policy.observe(at: 2, position: 2, ahead: 4, rate: 1, complete: false)
+        XCTAssertEqual(policy.pressure, .low)
+        policy.observe(at: 4, position: 4, ahead: 3, rate: 1, complete: false)
+        XCTAssertEqual(policy.pressure, .sustained)
+        XCTAssertEqual(policy.threshold(start: 0.5, resume: 4, rebuffering: true, rate: 1), 8)
+        policy.observe(at: 6, position: 6, ahead: 5, rate: 1, complete: false)
+        XCTAssertEqual(policy.pressure, .sustained, "one small burst is not a safe cushion")
+        policy.observe(at: 8, position: 8, ahead: 10, rate: 1, complete: false)
+        XCTAssertEqual(policy.pressure, .normal)
+    }
+
+    func testDuplicateStallNotificationsAndTimeSpentPausedDoNotEscalate() {
+        var policy = StreamingBufferPolicy()
+        policy.stalled(at: 1)
+        policy.stalled(at: 1.1)
+        XCTAssertEqual(policy.pressure, .low)
+        policy.stalled(at: 30)
+        XCTAssertEqual(policy.pressure, .low)
+        policy.stalled(at: 34)
+        XCTAssertEqual(policy.pressure, .sustained)
+        XCTAssertLessThanOrEqual(policy.threshold(start: 0.5, resume: 4, rebuffering: true, rate: 2), 10)
+    }
+
+    func testPlaybackSpeedIsPartOfTheDeliveryBudget() {
+        var policy = StreamingBufferPolicy()
+        policy.observe(at: 0, position: 0, ahead: 9, rate: 2, complete: false)
+        policy.observe(at: 2, position: 4, ahead: 8, rate: 2, complete: false)
+        XCTAssertEqual(policy.pressure, .low, "1.5 seconds of new audio per second is too slow at 2x")
+    }
+}

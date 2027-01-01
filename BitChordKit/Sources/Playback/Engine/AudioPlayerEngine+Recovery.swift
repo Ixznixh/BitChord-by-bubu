@@ -12,6 +12,8 @@ extension AudioPlayerEngine {
             mediaServicesFailed(error)
             return
         }
+        // AVFoundation can deliver both a failed status and a failed-to-end notification.
+        guard networkRetry == nil else { return }
         crossfade.onError()
         let at = max(position, 0)
         PlaybackLog.warning("playback failed for \(item.id) at \(at)s: \(error)", about: item.trackID, error: error)
@@ -60,6 +62,7 @@ extension AudioPlayerEngine {
         crossfade.onError()
         cancelSwap()
         // Off the dead player, whose clock can't be trusted to keep the position until the reopen.
+        cancelNetworkRetry()
         active.clear()
         loadGeneration += 1
         loadTask?.cancel()
@@ -83,18 +86,85 @@ extension AudioPlayerEngine {
         loadTask = task
     }
 
+    /// A path change by itself is never a reason to reopen a playing track. This only wakes a
+    /// failed network request, once; AVPlayer can keep consuming its buffer throughout a dropout.
+    public func setNetworkAvailable(_ available: Bool) {
+        guard available != networkAvailable else { return }
+        networkAvailable = available
+        if available {
+            resumeNetworkRetry()
+        } else {
+            networkRetryTask?.cancel()
+            networkRetryTask = nil
+        }
+    }
+
+    func cancelNetworkRetry() {
+        networkRetryTask?.cancel()
+        networkRetryTask = nil
+        networkRetry = nil
+    }
+
+    private func resumeNetworkRetry() {
+        guard networkAvailable, networkRetryTask == nil, let retry = networkRetry,
+              let item = currentItem, item.id == retry.itemID, retry.generation == loadGeneration,
+              playWhenReady, !hasEnded else { return }
+        networkRetryTask = Task { [weak self] in
+            // A second failed request backs off rather than exhausting the item during a handoff.
+            let delay = RecoveryLedger.recoveryDelay * Double(retry.attempt)
+            guard (try? await Task.sleep(for: .seconds(delay))) != nil, !Task.isCancelled, let self,
+                  self.mayResumeNetworkRetry(item.id, generation: retry.generation) else { return }
+            let replacement = try? await self.sourceRecovery?(item, .retry(attempt: retry.attempt, networkFault: true))
+            guard !Task.isCancelled, self.mayResumeNetworkRetry(item.id, generation: retry.generation) else { return }
+            var reopened = item
+            if let replacement { reopened.source = replacement }
+            self.recovery.retryingItemID = item.id
+            self.openItem(reopened, at: self.position, reason: nil)
+        }
+    }
+
+    private func mayResumeNetworkRetry(_ id: String, generation: Int) -> Bool {
+        networkAvailable && networkRetry?.generation == generation && loadGeneration == generation &&
+            currentItem?.id == id && playWhenReady && !hasEnded && !isLoadingItem && !active.isPlaying
+    }
+
     private func recordFailure(item: PlayableItem, error: Error, at position: TimeInterval) {
         let verdict = RecoveryLedger.permanentVerdict(in: error)
-        let decision = recovery.recordFailure(itemID: item.id, verdict: verdict)
+        // A resolver may have collapsed a transport error into “no playable stream”. Only infer
+        // connectivity for a remote factory when the path monitor independently confirms it.
+        let remoteFactory: Bool
+        switch item.source {
+        case .stream, .resolvedAsset: remoteFactory = true
+        case .asset, .file: remoteFactory = false
+        }
+        let networkFault = verdict == nil && (RecoveryLedger.isNetworkFault(error) || (!networkAvailable && remoteFactory))
+        if networkFault, !playWhenReady {
+            // A paused restore may still fail an open. Do not advance it behind the listener's back.
+            isLoadingItem = false
+            updatePlayingState()
+            return
+        }
+        // Waiting for the path is not another failed request. Don't spend the last retry offline.
+        let decision: RecoveryDecision = networkFault && !networkAvailable
+            ? .retry(attempt: min(RecoveryLedger.maxRecoveries, recovery.attemptCount(for: item.id) + 1))
+            : recovery.recordFailure(itemID: item.id, verdict: verdict)
         let message = "Playback failed: \(verdict ?? Self.describe(error))"
         switch decision {
         case .retry(let attempt):
             lastError = PlaybackError(itemID: item.id, message: message, isPermanent: false, attempt: attempt)
+            if networkFault {
+                networkRetry = (item.id, loadGeneration, attempt)
+                // A failed AVPlayerItem cannot be played again. Detach it now, keeping the engine
+                // position, so a pause followed by a manual play can open a fresh copy as well.
+                if active.failure != nil { active.clear() }
+                delegate?.audioPlayerEngine(self, didFail: lastError!, willRetry: true)
+                updatePlayingState()
+                resumeNetworkRetry()
+                return
+            }
             delegate?.audioPlayerEngine(self, didFail: lastError!, willRetry: true)
             let sourceRecovery = self.sourceRecovery
-            // Read now, not after the delay: it describes this failure.
-            let networkFault = RecoveryLedger.isNetworkFault(error)
-            let reason: RecoveryReason = RecoveryLedger.isSystemFault(error) ? .systemFault : .retry(attempt: attempt, networkFault: networkFault)
+            let reason: RecoveryReason = RecoveryLedger.isSystemFault(error) ? .systemFault : .retry(attempt: attempt)
             let generation = loadGeneration
             Task { [weak self] in
                 // Long enough for the failed source to let go of its cache entry.
@@ -123,11 +193,12 @@ extension AudioPlayerEngine {
             }
             isLoadingItem = false
             updatePlayingState()
-            guard let skipReason else { return }
+            guard let skipReason, !networkFault || networkAvailable else { return }
             let generation = loadGeneration
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(RecoveryLedger.recoveryDelay))
-                guard let self, self.loadGeneration == generation, self.currentItem?.id == item.id else { return }
+                guard let self, self.loadGeneration == generation, self.currentItem?.id == item.id,
+                      !networkFault || (self.playWhenReady && self.networkAvailable) else { return }
                 self.skipPastUnplayable(item, reason: skipReason)
             }
         }

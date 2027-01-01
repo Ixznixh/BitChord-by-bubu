@@ -56,6 +56,66 @@ final class PlaybackRecoveryEngineTests: EngineTestCase {
         XCTAssertEqual(reasons, [.retry(attempt: 1, networkFault: true)])
     }
 
+    func testOfflineFailureWaitsForReconnectAndResumesOnceAtTheLatestSeek() async throws {
+        let good = try ToneFile.tone(10, in: directory, name: "reconnected")
+        let item = PlayableItem(id: "offline", title: "N", artist: "A", source: .asset { throw URLError(.notConnectedToInternet) })
+        let h = harness(queue: [item])
+        var reasons: [RecoveryReason] = []
+        h.engine.sourceRecovery = { _, reason in
+            reasons.append(reason)
+            return .file(good)
+        }
+        h.engine.setNetworkAvailable(false)
+        h.engine.load(item, startingAt: 2, playWhenReady: true)
+        await waitUntil("parked for a new route") { h.engine.networkRetry != nil }
+        XCTAssertTrue(h.engine.isBuffering)
+        XCTAssertNil(h.engine.networkRetryTask)
+        XCTAssertEqual(h.engine.recovery.attemptCount(for: item.id), 0)
+        h.engine.seek(to: 4)
+        h.engine.setNetworkAvailable(true)
+        h.engine.setNetworkAvailable(true)
+        await waitUntil("resumed the same queue entry") { h.engine.isPlaying && h.engine.position >= 3.9 }
+        XCTAssertEqual(h.delegate.changes.map(\.reason), [.requested])
+        XCTAssertEqual(reasons, [.retry(attempt: 1, networkFault: true)])
+        XCTAssertNil(h.engine.networkRetry)
+    }
+
+    func testPauseTimerOrAnotherItemCancelsAnOfflineRetry() async throws {
+        let next = try tone(6, name: "offline-next")
+        for action in ["pause", "timer", "replace"] {
+            let item = PlayableItem(id: action, title: "N", artist: "A", source: .asset { throw URLError(.networkConnectionLost) })
+            let h = harness(queue: [item, next])
+            h.engine.setNetworkAvailable(false)
+            h.engine.load(item, playWhenReady: true)
+            await waitUntil("parked: \(action)") { h.engine.networkRetry != nil }
+            switch action {
+            case "pause": h.engine.pause()
+            case "timer": h.engine.startSleepTimer(.endOfTrack)
+            default: h.engine.load(next, playWhenReady: false)
+            }
+            h.engine.setNetworkAvailable(true)
+            XCTAssertNil(h.engine.networkRetry, action)
+            XCTAssertNil(h.engine.networkRetryTask, action)
+            XCTAssertFalse(h.engine.playWhenReady, action)
+            XCTAssertEqual(h.engine.currentItem?.id, action == "replace" ? next.id : item.id)
+        }
+    }
+
+    func testChangingConnectivityAloneDoesNotReopenBufferedAudio() async throws {
+        let item = try tone(12, name: "buffered-drop")
+        let h = harness(queue: [item])
+        h.engine.load(item, playWhenReady: true)
+        await waitUntil("playing buffered audio") { h.engine.isPlaying }
+        let generation = h.engine.loadGeneration
+        let entry = h.engine.active.current
+        h.engine.setNetworkAvailable(false)
+        h.engine.setNetworkAvailable(true)
+        XCTAssertTrue(h.engine.active.current === entry)
+        XCTAssertEqual(h.engine.loadGeneration, generation)
+        XCTAssertTrue(h.engine.playWhenReady)
+        XCTAssertTrue(h.delegate.failures.isEmpty)
+    }
+
     func testTheRetryResumesWhereTheStreamDied() async throws {
         let good = try ToneFile.tone(8, in: directory, name: "recover-position")
         let bad = try garbage("recover-position-bad")
