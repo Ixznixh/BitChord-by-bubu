@@ -224,6 +224,7 @@ public final class AudioPlayerEngine {
     @ObservationIgnored var handoffStarted: ContinuousClock.Instant?
     @ObservationIgnored var stallStarted: ContinuousClock.Instant?
     @ObservationIgnored var stallCount = 0
+    @ObservationIgnored var stalledMilliseconds: Int64 = 0
     @ObservationIgnored let processors: [PlaybackDeckID: PlaybackAudioProcessor]
     @ObservationIgnored var nowPlaying: NowPlayingPublishing?
     @ObservationIgnored var remoteCommands: RemoteCommandRegistering?
@@ -720,10 +721,13 @@ public final class AudioPlayerEngine {
                 handoffStarted = nil
             }
             if let start = stallStarted {
-                PlaybackLog.info("rebuffer \(stallCount): \(TrackLog.ms(since: start))ms")
+                let elapsed = TrackLog.ms(since: start)
+                stalledMilliseconds += elapsed
+                PlaybackLog.info("rebuffer \(stallCount): \(elapsed)ms (total \(stalledMilliseconds)ms)")
                 stallStarted = nil
             }
-        } else if playWhenReady, isPlaying, !hasEnded, !isLoadingItem, active.isWaiting, stallStarted == nil {
+        } else if playWhenReady, !hasEnded, !isLoadingItem, stallStarted == nil,
+                  (isPlaying && active.isWaiting) || (networkRetry != nil && recovery.audibleItemID == currentItem?.id) {
             stallCount += 1
             stallStarted = .now
         }

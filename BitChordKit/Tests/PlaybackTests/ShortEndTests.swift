@@ -205,8 +205,8 @@ final class ShortEndTests: EngineTestCase {
     }
 
     /// A segmented copy with only its first fragment available, until the source's gate opens.
-    private func arrivingCopy(id: String) async throws -> (item: PlayableItem, source: GatedSource, firstSeconds: Double) {
-        let (initialization, segments) = try await FragmentedAAC.make(seconds: 12, segmentSeconds: 2)
+    private func arrivingCopy(id: String, segmentSeconds: Double = 2) async throws -> (item: PlayableItem, source: GatedSource, firstSeconds: Double) {
+        let (initialization, segments) = try await FragmentedAAC.make(seconds: 12, segmentSeconds: segmentSeconds)
         var file = initialization
         var firstEnd = 0
         for (index, segment) in segments.enumerated() {
@@ -219,6 +219,31 @@ final class ShortEndTests: EngineTestCase {
             cache.makeAsset(for: AudioCacheKey(rawValue: id), source: source)
         })
         return (item, source, segments[0].duration)
+    }
+
+    /// No network connection and no new bytes for five seconds. The first ten seconds of AAC
+    /// are already available, so the path change must not stall or reopen the player.
+    func testFiveSecondOutagePlaysFromTheAvailableTenSecondFragment() async throws {
+        let (item, source, firstSeconds) = try await arrivingCopy(id: "buffered-outage", segmentSeconds: 10)
+        defer { source.openGate() }
+        XCTAssertEqual(firstSeconds, 10, accuracy: 0.25)
+        let h = harness(queue: [item], scansAheadForSilence: false)
+        h.engine.load(item, playWhenReady: true)
+        await waitUntil("started on available bytes", timeout: 15) { h.engine.isPlaying && h.engine.position > 0.2 }
+        let generation = h.engine.loadGeneration
+        let start = h.engine.position
+        let stalls = h.engine.stallCount
+        h.engine.setNetworkAvailable(false)
+        try await Task.sleep(for: .seconds(5))
+        XCTAssertGreaterThanOrEqual(h.engine.position - start, 4.5)
+        XCTAssertTrue(h.engine.isPlaying)
+        XCTAssertEqual(h.engine.stallCount, stalls)
+        source.openGate()
+        h.engine.setNetworkAvailable(true)
+        XCTAssertEqual(h.engine.loadGeneration, generation)
+        XCTAssertTrue(h.delegate.failures.isEmpty)
+        await waitUntil("plays through to the next fragment", timeout: 15) { h.engine.position > firstSeconds + 0.25 }
+        XCTAssertEqual(h.delegate.changes.map(\.reason), [.requested])
     }
 
     /// A preloaded copy slower than its bitrate, skipped to with its first fragment in hand. It

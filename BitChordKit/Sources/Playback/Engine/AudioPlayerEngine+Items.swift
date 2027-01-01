@@ -201,6 +201,9 @@ extension AudioPlayerEngine {
         } onCancel: {
             flight.leave()
         }
+        // A cancelled waiter can receive a late result from an uncooperative provider. Only
+        // a caller still needing this open may publish it for future skips and retries.
+        try Task.checkCancellation()
         openedAudio[item.id] = opened
         pruneCaches()
         return opened
@@ -234,6 +237,7 @@ extension AudioPlayerEngine {
         cancelNetworkRetry()
         failedPreload = nil
         stallCount = 0
+        stalledMilliseconds = 0
         stallStarted = nil
         // The interval starts at AVFoundation's end/advance callback, not at preload time.
         handoffStarted = playWhenReady && (reason == .ended || reason == .repeated) ? .now : nil

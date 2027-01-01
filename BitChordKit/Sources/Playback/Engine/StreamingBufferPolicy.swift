@@ -41,6 +41,12 @@ struct StreamingBufferPolicy {
             self = Self()
             return
         }
+        // A resource loader may report no contiguous range even as its clock advances.
+        // Missing telemetry is not a slow link. Real underruns are reported by stalled(at:).
+        guard ahead > 0 else {
+            sample = nil
+            return
+        }
         guard let previous = sample, now - previous.time <= 5, end >= previous.end - 0.1 else {
             sample = (now, end)
             return
@@ -49,7 +55,8 @@ struct StreamingBufferPolicy {
         guard elapsed >= 2 else { return }
         sample = (now, end)
         let delivered = (end - previous.end) / elapsed
-        if seconds < 6, delivered < rate * 1.05 {
+        // A deliberately shallow but steady buffer isn't draining. Allow for timestamp jitter.
+        if seconds < 6, delivered < rate * 0.98 {
             starved(at: now)
         } else if seconds >= 6, delivered >= rate * 1.25 {
             // A single burst into a nearly empty buffer isn't a recovery.

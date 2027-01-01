@@ -51,6 +51,19 @@ final class StreamingBufferPolicyTests: XCTestCase {
         XCTAssertLessThanOrEqual(policy.threshold(start: 0.5, resume: 4, rebuffering: true, rate: 2), 10)
     }
 
+    func testMissingRangesAndSteadyShallowBuffersDoNotForceLowerQuality() {
+        for ahead in [0.0, 3.0] {
+            var policy = StreamingBufferPolicy()
+            for time in stride(from: 0.0, through: 10.0, by: 2.0) {
+                policy.observe(at: time, position: time, ahead: ahead, rate: 1, complete: false)
+            }
+            XCTAssertEqual(policy.pressure, .normal)
+            policy.stalled(at: 11)
+            policy.stalled(at: 14)
+            XCTAssertEqual(policy.pressure, .sustained, "actual stalls still count without delivery samples")
+        }
+    }
+
     func testPlaybackSpeedIsPartOfTheDeliveryBudget() {
         var policy = StreamingBufferPolicy()
         policy.observe(at: 0, position: 0, ahead: 9, rate: 2, complete: false)
